@@ -1,4 +1,4 @@
-# WhatGrew
+# <img src="Packaging/AppIcon.png" width="64" height="64" alt=""> WhatGrew
 
 **今週、どのツールが何GB増えた？**
 
@@ -29,6 +29,10 @@ open .build/WhatGrew.app
 ```
 
 ソースからビルドする開発版です。`bundle.sh` はローカル用にアドホック署名します。配布用の署名・公証はしていません。起動後はメニューバーのドライブアイコンから「開く」を押してください。終了と練習のやり直しは右上の「…」から選べます。
+
+### DMGを作る
+
+XcodeをインストールしたMacで `sh package.sh preview` を実行すると、AppleシリコンとIntel Macの両方に対応する確認用DMGとSHA-256のファイルができます。出力先は最後に表示されます。確認版は未公証のため、一般配布には使えません。[インストールと配布用の署名・公証手順](docs/distribution.md)を参照してください。
 
 ## 使い方
 
