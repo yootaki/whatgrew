@@ -1,0 +1,9 @@
+{
+  "id": "gnupg",
+  "name": "GnuPG 鍵",
+  "path": "~/.gnupg",
+  "risk": "red",
+  "reason": "暗号化や署名に使う鍵を保存しています。",
+  "impact": "暗号化されたデータにアクセスできなくなります。",
+  "command": ""
+}

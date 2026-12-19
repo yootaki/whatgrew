@@ -1,0 +1,9 @@
+{
+  "id": "pnpm",
+  "name": "pnpm キャッシュ",
+  "path": "~/Library/Caches/pnpm",
+  "risk": "green",
+  "reason": "依存関係の情報を取得しました。",
+  "impact": "次のインストールで再取得します。",
+  "command": ""
+}

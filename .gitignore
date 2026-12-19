@@ -1,0 +1,14 @@
+.build/
+.swiftpm/
+.DS_Store
+xcuserdata/
+PROGRESS.md
+.env
+.env.*
+*.key
+*.pem
+*.p12
+*.mobileprovision
+*.provisionprofile
+*.sqlite
+*.sqlite-*

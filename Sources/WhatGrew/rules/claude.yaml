@@ -1,0 +1,9 @@
+{
+  "id": "claude",
+  "name": "Claude 設定・認証・スキル",
+  "path": "~/.claude",
+  "risk": "red",
+  "reason": "設定や会話履歴を保存しています。",
+  "impact": "設定や記録が失われます。",
+  "command": ""
+}

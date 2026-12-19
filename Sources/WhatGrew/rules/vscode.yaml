@@ -1,0 +1,9 @@
+{
+  "id": "vscode",
+  "name": "VS Code 作業履歴",
+  "path": "~/Library/Application Support/Code/User/History",
+  "risk": "yellow",
+  "reason": "ファイルを編集するたびに以前の版が蓄積します。",
+  "impact": "ローカル履歴から復元できなくなります。",
+  "command": ""
+}

@@ -1,0 +1,9 @@
+{
+  "id": "homebrew",
+  "name": "Homebrew ダウンロード",
+  "path": "~/Library/Caches/Homebrew/downloads",
+  "risk": "green",
+  "reason": "ツールのインストーラを取得しました。",
+  "impact": "次のインストールで再取得します。",
+  "command": ""
+}

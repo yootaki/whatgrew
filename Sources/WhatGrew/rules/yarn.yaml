@@ -1,0 +1,9 @@
+{
+  "id": "yarn",
+  "name": "Yarn キャッシュ",
+  "path": "~/Library/Caches/Yarn",
+  "risk": "green",
+  "reason": "依存パッケージを取得しました。",
+  "impact": "次のインストールで再取得します。",
+  "command": "yarn cache clean"
+}

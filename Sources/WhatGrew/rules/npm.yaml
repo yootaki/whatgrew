@@ -1,0 +1,9 @@
+{
+  "id": "npm",
+  "name": "npm キャッシュ",
+  "path": "~/.npm/_cacache",
+  "risk": "green",
+  "reason": "依存パッケージを取得しました。",
+  "impact": "次のインストールで再取得します。",
+  "command": "npm cache verify"
+}

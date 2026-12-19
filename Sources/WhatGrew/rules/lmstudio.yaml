@@ -1,0 +1,9 @@
+{
+  "id": "lmstudio",
+  "name": "LM Studio モデル",
+  "path": "~/.lmstudio/models",
+  "risk": "yellow",
+  "reason": "ローカル推論用にモデルを取得すると増えます。",
+  "impact": "手元で調整したモデルが失われる可能性があります。",
+  "command": ""
+}

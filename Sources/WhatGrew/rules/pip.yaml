@@ -1,0 +1,9 @@
+{
+  "id": "pip",
+  "name": "pip キャッシュ",
+  "path": "~/Library/Caches/pip",
+  "risk": "green",
+  "reason": "Python のパッケージを取得しました。",
+  "impact": "次のインストールで再取得します。",
+  "command": "python3 -m pip cache purge"
+}

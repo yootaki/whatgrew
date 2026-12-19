@@ -1,0 +1,9 @@
+{
+  "id": "ollama",
+  "name": "Ollama モデル",
+  "path": "~/.ollama/models",
+  "risk": "yellow",
+  "reason": "モデルを追加すると重みファイルが増えます。",
+  "impact": "ローカル推論に再ダウンロードが必要です。",
+  "command": "ollama list"
+}

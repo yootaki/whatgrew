@@ -1,0 +1,9 @@
+{
+  "id": "uv",
+  "name": "uv キャッシュ",
+  "path": "~/.cache/uv",
+  "risk": "green",
+  "reason": "Python のパッケージを取得しました。",
+  "impact": "次のインストールで再取得します。",
+  "command": "uv cache clean"
+}

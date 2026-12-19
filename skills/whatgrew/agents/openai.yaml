@@ -1,0 +1,3 @@
+interface:
+  display_name: "WhatGrew"
+  short_description: "Macの再生成できるキャッシュを選び、WhatGrewに確認用の一覧を表示"

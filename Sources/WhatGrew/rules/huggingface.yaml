@@ -1,0 +1,9 @@
+{
+  "id": "huggingface",
+  "name": "Hugging Face モデル",
+  "path": "~/.cache/huggingface/hub",
+  "risk": "yellow",
+  "reason": "モデルの取得や更新で複数の版が残ります。",
+  "impact": "オフラインでモデルを利用できなくなる可能性があります。",
+  "command": "hf cache ls"
+}

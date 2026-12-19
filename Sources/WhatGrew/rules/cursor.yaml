@@ -1,0 +1,9 @@
+{
+  "id": "cursor",
+  "name": "Cursor 状態データ",
+  "path": "~/Library/Application Support/Cursor/User/globalStorage/state.vscdb",
+  "risk": "yellow",
+  "reason": "会話や拡張機能の状態がデータベースに蓄積します。",
+  "impact": "履歴や作業状態を復元できなくなる可能性があります。",
+  "command": ""
+}

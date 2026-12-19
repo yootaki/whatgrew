@@ -1,0 +1,9 @@
+{
+  "id": "xcode",
+  "name": "Xcode DerivedData",
+  "path": "~/Library/Developer/Xcode/DerivedData",
+  "risk": "green",
+  "reason": "ビルドや索引作成で中間ファイルが増えます。",
+  "impact": "次のビルドに時間がかかります。",
+  "command": ""
+}

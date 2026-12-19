@@ -1,0 +1,9 @@
+{
+  "id": "playwright",
+  "name": "Playwright ブラウザ",
+  "path": "~/Library/Caches/ms-playwright",
+  "risk": "green",
+  "reason": "テスト用のブラウザを取得しました。",
+  "impact": "次のテスト前にブラウザの再インストールが必要です。",
+  "command": ""
+}

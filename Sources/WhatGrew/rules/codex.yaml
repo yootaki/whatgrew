@@ -1,0 +1,9 @@
+{
+  "id": "codex",
+  "name": "Codex 作業ツリー",
+  "path": "~/.codex/worktrees",
+  "risk": "yellow",
+  "reason": "並行タスクでリポジトリの作業コピーが増えます。",
+  "impact": "未コミットの変更や未追跡ファイルを失う可能性があります。",
+  "command": "git status --short"
+}
