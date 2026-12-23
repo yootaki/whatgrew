@@ -113,8 +113,11 @@ enum Discovery {
         old(info, before: cutoff) else { return false }
       // サブモジュールは親の一覧にフォルダ名しか出ないため、中のソースも調べる。
       if info.st_mode & S_IFMT == S_IFDIR {
-        // 未取得のサブモジュールは自分自身を「./」と返す。日時は確認済み。
-        if name == "./" { continue }
+        // 未取得のサブモジュールは中身があっても「./」しか返さない。空のときだけ更新なしとみなす。
+        if name == "./" {
+          guard try fm.contentsOfDirectory(atPath: tree.path).isEmpty else { return false }
+          continue
+        }
         guard try inactive(tree.appendingPathComponent(name), before: cutoff) else { return false }
       }
     }

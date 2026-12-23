@@ -39,6 +39,11 @@ extension DevelopmentCleanupTests {
     try git(tree, "submodule", "deinit", "-q", "-f", "library")
     for url in [module, tree] { try age(url) }
     XCTAssertEqual(try Discovery.scan(home: home).count, 2)
+    // 残ったファイルはGitの一覧に出ず、更新を確かめられない。
+    try "three".write(to: source, atomically: false, encoding: .utf8)
+    for url in [source, module, tree] { try age(url) }
+    XCTAssertTrue(try Discovery.scan(home: home).isEmpty)
+    for item in items { XCTAssertThrowsError(try Discovery.revalidate(item, home: home)) }
   }
 
   func testComposedAndDecomposedWorktreeNames() throws {
