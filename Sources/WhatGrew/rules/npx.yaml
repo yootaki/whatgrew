@@ -1,0 +1,9 @@
+{
+  "id": "npx",
+  "name": "npx キャッシュ",
+  "path": "~/.npm/_npx",
+  "risk": "green",
+  "reason": "npx が実行用に取得したパッケージです。",
+  "impact": "次回の実行時に再ダウンロードが必要です。",
+  "command": ""
+}

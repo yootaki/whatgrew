@@ -7,10 +7,18 @@ import UniformTypeIdentifiers
   }
   @Published var agentPlan: DailyPlan?
   @Published var agentReview: AgentReview?
+  @Published private(set) var trend: [TrendPoint] = []
+  @Published private(set) var development: [DevelopmentItem] = []
   @Published var date: Date?
   @Published var free: Int64?
   @Published var busy = false
-  @Published var notice = ""
+  @Published private(set) var skippedCount = 0
+  var skippedNotice: String { Self.scanNotice(skippedCount) }
+  private static func scanNotice(_ skippedCount: Int) -> String {
+    tr("\(skippedCount)件を表示できませんでした。再スキャンまたはアクセス権の確認をお試しください。", "Couldn’t scan \(skippedCount) \(skippedCount == 1 ? "item" : "items"). Scan again or check access permissions.")
+  }
+  @Published private var messageText: (() -> String)?
+  var notice: String { messageText?() ?? "" }
   @Published var step = 0
   @Published var real = false
   @Published var deadline: Date?
@@ -31,7 +39,43 @@ import UniformTypeIdentifiers
   private let history = History()
   private var dummy: Practice?
   static let undoInterval: TimeInterval = 15
-  private var undoStack: [(until: Date, moved: [(Row, Receipt)])] = []
+  private enum UndoEntry {
+    case row(Row, [DevelopmentItem], Receipt)
+    case development(DevelopmentItem, Int64, Receipt)
+
+    var bytes: Int64 {
+      switch self {
+      case .row(let row, _, _): row.bytes
+      case .development(let item, _, _): item.bytes
+      }
+    }
+
+    var practice: Bool {
+      if case .row(let row, _, _) = self { return row.practice }
+      return false
+    }
+  }
+
+  private struct UndoGroup {
+    let until: Date
+    let moved: [UndoEntry]
+  }
+
+  private var undoStack: [UndoGroup] = []
+  private var pausedAt: Date?
+  private var directoryChanges = DirectoryChanges()
+  private let home: URL
+  private let simulators: SimulatorControl
+
+  convenience init() {
+    self.init(home: FileManager.default.homeDirectoryForCurrentUser, simulators: .init())
+  }
+
+  init(home: URL, simulators: SimulatorControl) {
+    self.home = home
+    self.simulators = simulators
+  }
+
   private var message: Task<Void, Never>?
   var total: Int64 { rows.filter { $0.risk != .red && !$0.practice }.reduce(0) { $0 + $1.bytes } }
   var green: Int64 { rows.filter { $0.movable && !$0.practice }.reduce(0) { $0 + $1.bytes } }
@@ -44,20 +88,26 @@ import UniformTypeIdentifiers
     Task {
       defer { busy = false }
       do {
-        let result = try await history.scan(force: force)
+        let result = try await history.scan(force: force, changes: directoryChanges)
         free = try? FileManager.default.homeDirectoryForCurrentUser.resourceValues(forKeys: [
           .volumeAvailableCapacityKey
         ]).volumeAvailableCapacity.map(Int64.init)
         display(result)
         feedback.weight(total)
-        if result.skipped > 0 { show("\(result.skipped)件を表示できませんでした。再スキャンまたはアクセス権の確認をお試しください。") }
+        if result.skipped > 0 {
+          let count = result.skipped
+          show(Self.scanNotice(count))
+        }
         busy = false
         if !UserDefaults.standard.bool(forKey: "guided") && step == 0 { tutorial() }
         onUpdate?()
-      } catch { show("計測に失敗しました。ルールと保存先を確認してください。") }
+      } catch { show(tr("計測に失敗しました。ルールと保存先を確認してください。", "Scan failed. Check the rules and storage location.")) }
     }
   }
   func display(_ result: Snapshot) {
+    skippedCount = result.skipped
+    development = result.development
+    trend = result.trend
     date = result.date
     rows = rows.filter(\.practice) + result.rows.map(Row.init)
     beat = nil
@@ -71,16 +121,17 @@ import UniformTypeIdentifiers
     rows.sort { a, b in
       if a.practice != b.practice { return a.practice }
       if a.risk != b.risk { return order.firstIndex(of: a.risk)! < order.firstIndex(of: b.risk)! }
+      if a.risk == .green && a.bytes != b.bytes { return a.bytes > b.bytes }
       if a.delta != b.delta { return (a.delta ?? .min) > (b.delta ?? .min) }
       return a.id < b.id
     }
   }
-  private func show(_ text: String) {
+  private func show(_ text: @escaping @autoclosure () -> String) {
     message?.cancel()
-    notice = text
+    messageText = text
     message = Task {
       try? await Task.sleep(for: .seconds(5))
-      if !Task.isCancelled { notice = "" }
+      if !Task.isCancelled { messageText = nil }
     }
   }
   let feedback = Feedback()
@@ -102,14 +153,14 @@ import UniformTypeIdentifiers
     }
   }
   func trash(_ row: Row) {
-    guard step != 2, rows.contains(where: { $0.id == row.id }), row.movable,
+    guard step != 2, rows.contains(where: { $0.id == row.id && $0.ticket == row.ticket && $0.bytes == row.bytes }), row.movable,
       step != 1 || (row.practice != real && deadline == nil)
     else { return }
     move([row])
   }
   func trashAll() {
     guard step == 0 else { return }
-    move(rows.filter { $0.movable && !$0.practice })
+    move(menuTargets)
   }
 
   var menuTargets: [Row] {
@@ -121,7 +172,7 @@ import UniformTypeIdentifiers
   }
 
   var undoBytes: Int64 {
-    undoStack.last?.moved.reduce(0) { $0 + $1.0.bytes } ?? 0
+    undoStack.last?.moved.reduce(0) { $0 + $1.bytes } ?? 0
   }
 
   func trashFromMenu(_ row: Row) {
@@ -145,7 +196,7 @@ import UniformTypeIdentifiers
       }
     }
     guard matched.count == displayed.count else {
-      show("対象が変わりました。内容を確認してもう一度お試しください。")
+      show(tr("対象が変わりました。内容を確認してもう一度お試しください。", "The selection changed. Review it and try again."))
       return
     }
     move(matched, stamps: stamps)
@@ -159,7 +210,7 @@ import UniformTypeIdentifiers
       guard let stamp = plan.stamps[row.id] else { return false }
       return row.ticket?.modificationDate == stamp
     }) else {
-      show("候補が変更されたため移動しませんでした。再計測してください。")
+      show(tr("候補が変更されたため移動しませんでした。再計測してください。", "Nothing was moved because the items changed. Scan again."))
       return
     }
     moveFromMenu(review.rows, stamps: plan.stamps)
@@ -167,106 +218,246 @@ import UniformTypeIdentifiers
 
   func copyDailyPlan(for provider: ChatProvider? = nil) {
     guard let plan = dailyPlan().plan else {
-      show("最新の候補がありません。WhatGrewを開いて再計測してください。")
+      show(tr("最新の候補がありません。WhatGrewを開いて再計測してください。", "No current results. Open WhatGrew and scan again."))
       return
     }
     let board = NSPasteboard.general
     board.prepareForNewContents(with: .currentHostOnly)
     board.setString("WhatGrew", forType: .init("org.nspasteboard.ConcealedType"))
     guard board.setString(plan.prompt, forType: .string) else {
-      show("依頼文をコピーできませんでした。")
+      show(tr("依頼文をコピーできませんでした。", "Couldn’t copy the prompt."))
       return
     }
     if let provider, !NSWorkspace.shared.open(provider.url) {
-      show("依頼文をコピーしました。ブラウザで相談先を開いてください。")
+      show(tr("依頼文をコピーしました。ブラウザで相談先を開いてください。", "Prompt copied. Open the AI service in your browser."))
     } else {
-      show("依頼文をコピーしました。AIに貼り付けてください。")
+      show(tr("依頼文をコピーしました。AIに貼り付けてください。", "Prompt copied. Paste it into your AI chat."))
     }
   }
 
   func pasteAgentReply() {
     guard let text = NSPasteboard.general.string(forType: .string) else {
-      show("回答を読み取れませんでした。コピーと貼り付けの許可を確認してください。")
+      show(tr("回答を読み取れませんでした。コピーと貼り付けの許可を確認してください。", "Couldn’t read the reply. Check clipboard permissions."))
       return
     }
     switch importReply(text) {
-    case .reviewing: notice = ""
-    case .expired, .stale: show("提案の期限が切れました。新しい依頼文で相談してください。")
-    case .invalid: show("回答の「\(DailyPlan.replyMarker)」で始まる行を確認し、もう一度コピーしてください。")
-    default: show("今は読み込めません。操作を終えてからお試しください。")
+    case .reviewing: messageText = nil
+    case .expired, .stale: show(tr("提案の期限が切れました。新しい依頼文で相談してください。", "The suggestion expired. Start again with a new prompt."))
+    case .invalid: show(tr("回答の「\(DailyPlan.replyMarker)」で始まる行を確認し、もう一度コピーしてください。", "Check the line starting with “\(DailyPlan.replyMarker)” and copy it again."))
+    default: show(tr("今は読み込めません。操作を終えてからお試しください。", "Finish the current action and try again."))
     }
   }
 
   private func move(_ targets: [Row], stamps: [String: Date] = [:]) {
     guard !busy, !targets.isEmpty else { return }
     pendingIDs = Set(targets.map(\.id))
-    busy = true
+    pauseUndo()
     Task {
-      let (moved, inUse) = await Task.detached {
+      let (moved, inUse) = await Task.detached { [changes = directoryChanges] in
         var inUse = 0
         var moved: [(Row, Receipt)] = []
         for row in targets where row.movable {
           guard let ticket = row.ticket else { continue }
           do {
-            moved.append((row, try ticket.trash(ifUnchangedSince: stamps[row.id])))
+            moved.append((row, try ticket.trash(ifUnchangedSince: stamps[row.id], changes: changes)))
           } catch SafetyError.busy {
             inUse += 1
           } catch { continue }
         }
         return (moved, inUse)
       }.value
-      busy = false
-      pendingIDs.removeAll()
-      let failed = targets.count - moved.count
+      let previous = rows
+      let entries = moved.map { row, receipt in
+        UndoEntry.row(row, development.filter { $0.parentID == row.id }, receipt)
+      }
       if !moved.isEmpty {
         cancelReview()
-        let previous = rows
         down = true
+        development.removeAll { item in moved.contains { $0.0.id == item.parentID } }
         rows.removeAll { row in moved.contains { $0.0.id == row.id } }
-        undoStack.append((Date().addingTimeInterval(Self.undoInterval), moved))
-        expire()
-        Task {
-          try? await Task.sleep(for: .seconds(Self.undoInterval))
-          expire()
-        }
         celebrate(previous, changed: moved.map { $0.0 }, undo: false)
-        let amount = moved.reduce(Int64(0)) { $0 + $1.0.bytes }
-        let value =
-          amount < 50_000_000 ? String(format: "%.1f MB", Double(amount) / 1e6) : gb(amount)
-        show("−\(value) 軽くなりました")
       }
-      if failed > inUse {
-        show("\(failed)件を移動できませんでした。保護対象・使用状況・アクセス権を確認してください。")
-      } else if inUse > 0 {
-        show("\(failed)件は他のアプリが使用中のため移動できませんでした。アプリを閉じてからもう一度試してください。")
-      }
+      finishMove(entries, requested: targets.count, inUse: inUse)
     }
   }
+
+  var canCleanDevelopment: Bool { !busy && step == 0 && agentReview == nil }
+  var developmentBuilds: [DevelopmentItem] { development.filter(\.canTrash) }
+  var developmentBytes: Int64 { development.reduce(0) { $0 + $1.bytes } }
+
+  func trashDevelopment(_ displayed: [DevelopmentItem]) {
+    guard canCleanDevelopment, !displayed.isEmpty else { return }
+    guard Set(displayed.map(\.id)).count == displayed.count,
+      displayed.allSatisfy({ $0.canTrash && development.contains($0) }) else {
+      show(tr("対象が変わりました。再スキャンしてください。", "Selection changed. Scan again."))
+      return
+    }
+    pauseUndo()
+    pendingIDs = Set(displayed.map(\.id))
+    Task {
+      let (moved, inUse, changes) = await Task.detached { [home, directoryChanges] in
+        var changes = directoryChanges
+        var moved: [(DevelopmentItem, Receipt)] = []
+        var inUse = 0
+        for item in displayed {
+          do {
+            let receipt = try Ticket.trashDevelopment(item, home: home, changes: &changes)
+            moved.append((item, receipt))
+          } catch SafetyError.busy {
+            inUse += 1
+          } catch { continue }
+        }
+        return (moved, inUse, changes)
+      }.value
+      directoryChanges = changes
+      let entries = moved.map { item, receipt in
+        UndoEntry.development(item, adjustParent(item, by: -item.bytes), receipt)
+      }
+      if !moved.isEmpty {
+        development.removeAll { item in moved.contains { $0.0.id == item.id } }
+        updateDevelopmentTotals(undo: false)
+      }
+      finishMove(entries, requested: displayed.count, inUse: inUse)
+    }
+  }
+
+  // 親が含む分だけを容量バーに反映する。ハードリンクの重複は次の実測で補正する。
+  @discardableResult private func adjustParent(_ item: DevelopmentItem, by delta: Int64) -> Int64 {
+    guard let id = item.parentID, let index = rows.firstIndex(where: { $0.id == id && $0.risk != .red }),
+      let sample = rows[index].sample else { return 0 }
+    let bytes = max(0, sample.bytes + delta)
+    rows[index] = Row(Sample(rule: sample.rule, bytes: bytes, delta: sample.delta, ticket: sample.ticket))
+    let difference = sample.bytes - bytes
+    movedBytes = max(0, movedBytes + difference)
+    return difference
+  }
+
+  private func updateDevelopmentTotals(undo: Bool) {
+    down = !undo
+    beat = nil
+    agentPlan = nil
+    sortRows()
+    feedback.weight(total)
+  }
+
+  func deleteSimulator(_ item: DevelopmentItem) {
+    guard canCleanDevelopment, deadline == nil, item.kind == .simulator else { return }
+    guard development.contains(item) else {
+      show(SimulatorControl.Failure.changed.message)
+      return
+    }
+    busy = true
+    pendingIDs = [item.id]
+    Task {
+      defer {
+        busy = false
+        pendingIDs.removeAll()
+      }
+      do {
+        try await Task.detached { [simulators, home] in
+          try simulators.delete(item, home: home)
+        }.value
+        development.removeAll { $0.id == item.id }
+        agentPlan = nil
+        show(tr("シミュレータを削除しました。", "Simulator deleted."))
+      } catch let reason as SimulatorControl.Failure {
+        show(reason.message)
+      } catch SafetyError.busy {
+        show(tr("使用中のシミュレータは削除できません。", "The simulator is in use."))
+      } catch { show(SimulatorControl.Failure.changed.message) }
+    }
+  }
+
+  // 確認と移動の間は取り消せないので、その時間を直前までの取り消し期限に数えない。
+  func pauseUndo(at now: Date = Date()) {
+    expire()
+    pausedAt = now
+    busy = true
+  }
+
+  // 停止中は残り時間の表示も止める。
+  func undoRemaining(until deadline: Date, at now: Date) -> TimeInterval {
+    max(0, deadline.timeIntervalSince(pausedAt ?? now))
+  }
+
+  func resumeUndo(at now: Date = Date()) {
+    busy = false
+    guard let start = pausedAt else { return }
+    pausedAt = nil
+    let elapsed = max(0, now.timeIntervalSince(start))
+    undoStack = undoStack.map { UndoGroup(until: $0.until.addingTimeInterval(elapsed), moved: $0.moved) }
+    expire()
+    for group in undoStack { scheduleExpiry(group.until) }
+  }
+
+  private func scheduleExpiry(_ until: Date) {
+    Task {
+      try? await Task.sleep(for: .seconds(max(0, until.timeIntervalSinceNow)))
+      expire()
+    }
+  }
+
+  private func finishMove(_ moved: [UndoEntry], requested: Int, inUse: Int) {
+    resumeUndo()
+    pendingIDs.removeAll()
+    if !moved.isEmpty {
+      let until = Date().addingTimeInterval(Self.undoInterval)
+      undoStack.append(UndoGroup(until: until, moved: moved))
+      expire()
+      scheduleExpiry(until)
+      let amount = moved.reduce(Int64(0)) { $0 + $1.bytes }
+      let value = capacity(amount)
+      show(tr("\(value) をゴミ箱に移動しました", "\(value) moved to Trash"))
+    }
+    let failed = requested - moved.count
+    if failed > inUse {
+      show(tr("\(failed)件を移動できませんでした。更新・保護対象・アクセス権を確認してください。", "Couldn’t move \(failed) \(failed == 1 ? "item" : "items"). Check for changes, protected files or permissions."))
+    } else if inUse > 0 {
+      show(tr("\(failed)件は他のアプリが使用中のため移動できませんでした。アプリを閉じてからもう一度試してください。", "Another app is using \(failed) \(failed == 1 ? "item" : "items"). Close it and try again."))
+    }
+  }
+
   private func expire() {
+    guard pausedAt == nil else { return }
     undoStack.removeAll { $0.until <= Date() || $0.moved.isEmpty }
     deadline = undoStack.last?.until
   }
+
   func undo() {
+    guard !busy else { return }
     expire()
     guard let group = undoStack.popLast() else { return }
     var restored: [Row] = []
-    var retry: [(Row, Receipt)] = []
-    for (row, receipt) in group.moved {
+    var retry: [UndoEntry] = []
+    for entry in group.moved {
       do {
-        try receipt.restore()
-        restored.append(row)
+        switch entry {
+        case let .row(row, children, receipt):
+          try receipt.restore()
+          restored.append(row)
+          development += children
+        case let .development(item, deducted, receipt):
+          try directoryChanges.tracking(item, restoring: true) { try receipt.restore() }
+          adjustParent(item, by: deducted)
+          development.append(item)
+        }
       } catch {
-        retry.append((row, receipt))
-        show("復元できませんでした。元の場所とゴミ箱を確認してください。")
+        retry.append(entry)
+        show(tr("復元できませんでした。元の場所とゴミ箱を確認してください。", "Couldn’t restore. Check the original location and Trash."))
       }
     }
-    if !retry.isEmpty { undoStack.append((group.until, retry)) }
+    if !retry.isEmpty { undoStack.append(UndoGroup(until: group.until, moved: retry)) }
     restoredDeadline = retry.isEmpty ? group.until : nil
     expire()
-    guard !restored.isEmpty else { return }
+    guard retry.count < group.moved.count else { return }
+    if retry.isEmpty { messageText = nil }
+    development.sort { $0.bytes > $1.bytes }
+    guard !restored.isEmpty else {
+      updateDevelopmentTotals(undo: true)
+      return
+    }
     let previous = rows
     down = false
-    notice = restored.count == group.moved.count ? "" : notice
     rows.removeAll { row in restored.contains { $0.id == row.id } }
     rows += restored
     sortRows()
@@ -288,14 +479,14 @@ import UniformTypeIdentifiers
       step = 1
       real = false
       UserDefaults.standard.set(true, forKey: "guided")
-    } catch { show("練習用キャッシュを作成できませんでした。") }
+    } catch { show(tr("練習用キャッシュを作成できませんでした。", "Couldn’t create the practice cache.")) }
   }
   func clearPractice() {
     if rows.contains(where: \.practice) {
-      do { try dummy?.finish() } catch { show("練習用ファイルを片付けられませんでした。") }
+      do { try dummy?.finish() } catch { show(tr("練習用ファイルを片付けられませんでした。", "Couldn’t clean up the practice files.")) }
     }
     rows.removeAll(where: \.practice)
-    undoStack.removeAll { $0.moved.first?.0.practice == true }
+    undoStack.removeAll { $0.moved.first?.practice == true }
     expire()
     dummy = nil
   }
@@ -324,11 +515,11 @@ import UniformTypeIdentifiers
     board.prepareForNewContents(with: .currentHostOnly)
     board.setString("WhatGrew", forType: .init("org.nspasteboard.ConcealedType"))
     guard board.setString(log, forType: .string) else {
-      show("コピーできませんでした。")
+      show(tr("コピーできませんでした。", "Couldn’t copy."))
       return
     }
     if step == 2 && !masked && row == nil { skip() }
-    show(masked ? "パスを伏せてコピーしました" : "コピーしました（実パスを含みます。外部共有には使わないでください）")
+    show(masked ? tr("パスを伏せてコピーしました", "Copied with paths hidden") : tr("コピーしました（実パスを含みます。外部共有には使わないでください）", "Copied with full paths. Do not share externally."))
   }
   func save() { export(image: false) }
   func receipt() { export(image: true) }
@@ -340,7 +531,7 @@ import UniformTypeIdentifiers
     panel.allowedContentTypes = [image ? .png : UTType(filenameExtension: "md") ?? .plainText]
     panel.nameFieldStringValue =
       "whatgrew-\(image ? "receipt" : "report")-\(format.string(from:Date())).\(image ? "png" : "md")"
-    if !image { panel.message = "実パスを含みます。外部共有には使わないでください。" }
+    if !image { panel.message = tr("実パスを含みます。外部共有には使わないでください。", "Includes full paths. Do not share externally.") }
     guard panel.runModal() == .OK, let url = panel.url else { return }
     do {
       let data =
@@ -348,6 +539,6 @@ import UniformTypeIdentifiers
         ? try Report.png(delta: delta, total: total, green: green)
         : Data(Report.text(rows, masked: false, date: date, free: free).utf8)
       try data.write(to: url, options: .atomic)
-    } catch { show("保存できませんでした。") }
+    } catch { show(tr("保存できませんでした。", "Couldn’t save.")) }
   }
 }

@@ -1,14 +1,17 @@
 import SwiftUI
 
 enum Palette {
-    static let action = Color(red: 0.06, green: 0.38, blue: 0.87)
+    // Pomemo と共通の配色。
+    static let action = Color(red: 0.02, green: 0.24, blue: 0.94)
+    static let sky = Color(red: 0.62, green: 0.78, blue: 1)
+    static let sun = Color(red: 1, green: 0.84, blue: 0)
 
     static func surface(_ scheme: ColorScheme) -> Color {
         scheme == .dark ? Color(white: 0.165) : .white
     }
 
     static func canvas(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(white: 0.112) : Color(red: 0.953, green: 0.961, blue: 0.973)
+        scheme == .dark ? Color(white: 0.112) : Color(red: 1, green: 0.98, blue: 0.94)
     }
 }
 
@@ -25,9 +28,9 @@ extension Risk {
 
     var title: String {
         switch self {
-        case .green: "再生成OK"
-        case .yellow: "要確認"
-        case .red: "触らない"
+        case .green: tr("再生成OK", "Rebuildable")
+        case .yellow: tr("要確認", "Review")
+        case .red: tr("触らない", "Protected")
         }
     }
 
@@ -37,33 +40,6 @@ extension Risk {
         case .yellow: "exclamationmark.circle"
         case .red: "lock.fill"
         }
-    }
-}
-
-// メニューバーと見出しで共有する重なったストレージの図案。
-struct StorageMark: View {
-    var size: CGFloat
-    private func layer(_ top: Color, _ bottom: Color) -> some View {
-        let tile = RoundedRectangle(cornerRadius: 8, style: .continuous)
-        return tile.fill(LinearGradient(colors: [top, bottom], startPoint: .topLeading, endPoint: .bottomTrailing))
-            .overlay(tile.strokeBorder(.white.opacity(0.55), lineWidth: 1.2))
-            .frame(width: 40, height: 40)
-            .rotationEffect(.degrees(45))
-            .scaleEffect(x: 1, y: 0.58)
-            .shadow(color: Color(red: 0.03, green: 0.21, blue: 0.58).opacity(0.22), radius: 3, y: 3)
-    }
-
-    var body: some View {
-        ZStack {
-            layer(Color(red: 0.23, green: 0.53, blue: 0.99), .indigo).offset(y: 11)
-            layer(.cyan, Palette.action).offset(y: 1)
-            layer(Color(red: 0.85, green: 0.98, blue: 1), Color(red: 0.26, green: 0.66, blue: 1))
-                .offset(y: -9)
-        }
-        .frame(width: 56, height: 56)
-        .scaleEffect(size / 56)
-        .frame(width: size, height: size)
-        .accessibilityHidden(true)
     }
 }
 
@@ -90,12 +66,13 @@ struct ToolGlyph: View {
     }
 
     var body: some View {
-        let ink = row.risk == .red ? Color.secondary : (scheme == .dark ? Color.white.opacity(0.86) : Color(red: 0.27, green: 0.34, blue: 0.44))
+        let ink = row.risk == .red ? Color.secondary : (scheme == .dark ? Color.white.opacity(0.86) : Color(white: 0.2))
+        let practice = scheme == .dark ? Palette.sky : Palette.action
         Image(systemName: glyph)
             .font(.system(size: size * 0.46, weight: .medium))
-            .foregroundStyle(row.practice ? Color.blue : ink)
+            .foregroundStyle(row.practice ? practice : ink)
             .frame(width: size, height: size)
-            .background((row.practice ? Color.blue : ink).opacity(0.095), in: RoundedRectangle(cornerRadius: size * 0.28))
+            .background((row.practice ? practice : ink).opacity(0.095), in: RoundedRectangle(cornerRadius: size * 0.28))
             .accessibilityHidden(true)
     }
 }
@@ -116,26 +93,33 @@ struct ActionStyle: ButtonStyle {
     @Environment(\.liveGlass) private var liveGlass
     var primary = false
     var compact = false
+    var action = Palette.action
+    var outline: Color?
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.accessibilityReduceTransparency) private var solid
     @Environment(\.isEnabled) private var enabled
     @Environment(\.colorScheme) private var scheme
 
     @ViewBuilder private func surface<Label: View>(_ label: Label) -> some View {
-        #if compiler(>=6.2)
-        if #available(macOS 26, *), liveGlass && primary && enabled && !solid {
-            label.glassEffect(.regular.tint(Palette.action), in: Capsule())
+        if let outline, !primary, enabled, !solid {
+            label.background(outline.opacity(0.09), in: Capsule())
+                .overlay(Capsule().strokeBorder(outline.opacity(0.48), lineWidth: 1))
         } else {
+            #if compiler(>=6.2)
+            if #available(macOS 26, *), liveGlass && primary && enabled && !solid {
+                label.glassEffect(.regular.tint(action), in: Capsule())
+            } else {
+                standard(label)
+            }
+            #else
             standard(label)
+            #endif
         }
-        #else
-        standard(label)
-        #endif
     }
 
     private func standard<Label: View>(_ label: Label) -> some View {
         label
-            .background(primary && enabled ? Palette.action : Palette.surface(scheme), in: Capsule())
+            .background(primary && enabled ? action : Palette.surface(scheme), in: Capsule())
             .overlay(Capsule().strokeBorder(.primary.opacity(0.11), lineWidth: 0.8))
             .shadow(color: .black.opacity(0.06), radius: 1.5, y: 1)
     }
@@ -146,7 +130,7 @@ struct ActionStyle: ButtonStyle {
             .font(.system(size: compact ? 12 : 13, weight: primary ? .semibold : .medium))
             .monospacedDigit()
             .lineLimit(1).minimumScaleFactor(0.85)
-            .padding(.horizontal, compact ? 12 : 16)
+            .padding(.horizontal, compact ? 12 : 14)
             .frame(height: compact ? 27 : 35)
             .foregroundStyle(primary && enabled ? Color.white : Color.primary)
         surface(label)

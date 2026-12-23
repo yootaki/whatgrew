@@ -47,8 +47,8 @@ final class AgentTests: XCTestCase {
       XCTAssertFalse(json.contains(token), token)
     }
     XCTAssertTrue(json.contains("delta_7d_bytes"))
-    XCTAssertTrue(json.contains("次のインストール"))
-    XCTAssertTrue(plan.prompt.contains("提案だけ"))
+    XCTAssertTrue(json.contains(tr("次のインストール", "The next install")))
+    XCTAssertTrue(plan.prompt.contains(tr("提案だけ", "Only advise me")))
     XCTAssertTrue(plan.prompt.contains(plan.id.uuidString))
     XCTAssertFalse(plan.prompt.contains(file.url.path))
     XCTAssertFalse(plan.prompt.contains("uv cache clean"))
@@ -90,10 +90,10 @@ final class AgentTests: XCTestCase {
     defer { try? file.finish() }
     let model = try fixture(file)
     let plan = try XCTUnwrap(model.dailyPlan(now: now).plan)
-    let format = try XCTUnwrap(plan.prompt.split(separator: "\n").first { $0.hasSuffix("<選んだID>") })
+    let format = try XCTUnwrap(plan.prompt.split(separator: "\n").first { $0.hasSuffix(tr("<選んだID>", "<selected IDs>")) })
     XCTAssertTrue(format.hasPrefix("WHATGREW1 "))
     XCTAssertEqual(model.importReply("OMOI1 \(plan.id) uv", now: now), .invalid)
-    let answer = format.replacingOccurrences(of: "<選んだID>", with: "uv")
+    let answer = format.replacingOccurrences(of: tr("<選んだID>", "<selected IDs>"), with: "uv")
     XCTAssertEqual(model.importReply("OTHER1 \(plan.id) uv", now: now), .invalid)
     XCTAssertEqual(model.importReply(answer, now: now), .reviewing)
     XCTAssertEqual(model.agentReview?.rows.map(\.id), ["uv"])

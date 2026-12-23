@@ -15,6 +15,8 @@ struct Snapshot {
   let rows: [Sample]
   let skipped: Int
   let totalDelta: Int64?
+  var trend: [TrendPoint] = []
+  var development: [DevelopmentItem] = []
 }
 
 actor History {
@@ -32,7 +34,7 @@ actor History {
     return current
   }
 
-  func scan(force: Bool) async throws -> Snapshot {
+  func scan(force: Bool, changes: DirectoryChanges = .init()) async throws -> Snapshot {
     let support = try FileManager.default.url(
       for: .applicationSupportDirectory, in: .userDomainMask,
       appropriateFor: nil, create: true
@@ -48,14 +50,32 @@ actor History {
     var rows: [Sample] = []
     var skipped = 0
     var readings: [String: Int64] = [:]
-    let rules = try Rule.load()
+    var rules = try Rule.load()
+    do {
+      let root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gradle/caches")
+      rules += try Rule.gradleRules(in: root)
+    } catch { skipped += 1 }
+    try Rule.validate(rules)
+    try collect(rules, db: db, time: time, cached: cached, changes: changes,
+                rows: &rows, readings: &readings, skipped: &skipped)
+    if cached == nil { try db.save(readings, at: now) }
+    return Snapshot(
+      date: Date(timeIntervalSince1970: time), rows: rows, skipped: skipped,
+      totalDelta: try db.totalDelta(rules.map(\.id), at: time),
+      trend: (try? db.trend(rows.filter { $0.rule.risk != .red && !$0.id.contains("/") }.map(\.id), at: time)) ?? [],
+      development: try Discovery.scan(changes: changes))
+  }
+
+  private func collect(_ rules: [Rule], db: Measurements, time: Double, cached: Double?,
+                       changes: DirectoryChanges, rows: inout [Sample],
+                       readings: inout [String: Int64], skipped: inout Int) throws {
     for rule in rules {
       try Task.checkCancellation()
       guard rule.url.resolvingSymlinksInPath().path == rule.url.path else {
         skipped += 1
         continue
       }
-      let ticket = rule.risk == .green ? try? Ticket.capture(rule) : nil
+      var ticket = rule.risk == .green ? try? Ticket.capture(rule) : nil
       let bytes: Int64
       if let cached {
         guard let value = try db.value(rule.id, at: cached) else {
@@ -70,31 +90,53 @@ actor History {
           skipped += 1
           continue
         }
+        if try db.value("blocked/" + rule.id, at: cached) != 0 { ticket = nil }
         bytes = value
       } else {
         do {
-          guard let node = try DiskUsage.node(rule.url), let size = try DiskUsage.measure(rule.url)
-          else {
-            readings[rule.id] = 0
-            continue
-          }
-          readings["inode/" + rule.id] = Int64(bitPattern: node.st_ino)
-          readings["device/" + rule.id] = Int64(node.st_dev)
-          readings[rule.id] = size
-          bytes = size
+          guard let value = try measure(rule, now: time, changes: changes, ticket: &ticket,
+                                        readings: &readings, rows: &rows) else { continue }
+          bytes = value
         } catch {
           try Task.checkCancellation()
           skipped += 1
           continue
         }
       }
-      let delta = try db.delta(rule.id, bytes: bytes, at: time)
+      if bytes == 0 && rule.risk == .green { continue }
+      let delta = try db.delta(rule.id, bytes: readings[rule.id] ?? bytes, at: time)
       rows.append(Sample(rule: rule, bytes: bytes, delta: delta, ticket: ticket))
     }
-    if cached == nil { try db.save(readings, at: now) }
-    return Snapshot(
-      date: Date(timeIntervalSince1970: time), rows: rows, skipped: skipped,
-      totalDelta: try db.totalDelta(rules.map(\.id), at: time))
+  }
+
+  private func measure(_ rule: Rule, now: Double, changes: DirectoryChanges, ticket: inout Ticket?,
+                       readings: inout [String: Int64], rows: inout [Sample]) throws -> Int64? {
+    let cutoff = rule.id == "xcode" ? Date(timeIntervalSince1970: now - Discovery.day) : nil
+    guard let node = try DiskUsage.node(rule.url),
+      let result = try DiskUsage.inspect(rule.url, changes: changes, splitLength: rule.splitLength, cutoff: cutoff)
+    else {
+      readings[rule.id] = 0
+      return nil
+    }
+    let size = result.bytes
+    if result.protected || result.recent { ticket = nil }
+    readings["blocked/" + rule.id] = result.protected || result.recent ? 1 : 0
+    readings["inode/" + rule.id] = Int64(bitPattern: node.st_ino)
+    readings["device/" + rule.id] = Int64(node.st_dev)
+    readings[rule.id] = size
+    var remaining = size
+    if result.protected, ticket == nil, rule.splitLength != nil {
+      // 履歴は親の合計だけを保存し、画面では選択可能な分を親から差し引く。
+      let largest = result.parts.filter { $0.value >= 50_000_000 }.sorted {
+        $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value
+      }
+      for (key, amount) in largest.prefix(12) {
+        guard let part = rule.part(key), let child = try? Ticket.capture(part) else { continue }
+        rows.append(Sample(rule: part, bytes: amount, delta: nil, ticket: child))
+        remaining -= amount
+      }
+    }
+    return remaining
   }
 }
 
@@ -115,25 +157,45 @@ enum DiskUsage {
 
   // ファイル内容は開かず、割り当て済みブロックのみ数える。
   static func measure(_ url: URL) throws -> Int64? {
+    try inspect(url)?.bytes
+  }
+
+  static func inspect(_ url: URL, changes: DirectoryChanges = .init(), splitLength: Int? = nil, cutoff: Date? = nil) throws
+    -> (bytes: Int64, protected: Bool, parts: [String: Int64], recent: Bool)? {
     guard let root = try node(url) else { return nil }
+    var recent = cutoff.map { !changes.old(url, root, before: $0) } ?? false
     let kind = root.st_mode & S_IFMT
-    if kind == S_IFREG { return root.st_blocks * 512 }
+    if kind == S_IFREG { return (root.st_blocks * 512, false, [:], recent) }
     guard kind == S_IFDIR else { throw CocoaError(.fileReadUnsupportedScheme) }
     var failed = false
-    guard
-      let walker = FileManager.default.enumerator(
+    guard let walker = FileManager.default.enumerator(
         at: url, includingPropertiesForKeys: [],
         errorHandler: { _, _ in
           failed = true
           return false
         })
     else { throw CocoaError(.fileReadUnknown) }
+    var parts: [String: Int64] = [:]
+    var current: String?
+    var blocked = false
     var hardLinks: Set<Identity> = []
     var total: Int64 = 0
     for case let child as URL in walker {
       try Task.checkCancellation()
+      if splitLength != nil && walker.level == 1 { current = nil }
       guard let info = try node(child) else { continue }
+      if let cutoff, !recent { recent = !changes.old(child, info, before: cutoff) }
+      if let splitLength, walker.level == 1 {
+        let key = child.lastPathComponent
+        current = info.st_mode & S_IFMT == S_IFDIR && Rule.validKey(key, length: splitLength) ? key : nil
+      }
+      if Ticket.isProtected(child) || info.st_dev != root.st_dev {
+        blocked = true
+        if let current { parts[current] = nil }
+        current = nil
+      }
       guard info.st_dev == root.st_dev else {
+        blocked = true
         walker.skipDescendants()
         continue
       }
@@ -142,10 +204,11 @@ enum DiskUsage {
         let key = Identity(device: info.st_dev, inode: info.st_ino)
         if !hardLinks.insert(key).inserted { continue }
       }
+      if let current { parts[current, default: 0] += info.st_blocks * 512 }
       total += info.st_blocks * 512
     }
     if failed { throw CocoaError(.fileReadUnknown) }
-    return total
+    return (total, blocked, parts, recent)
   }
 }
 
@@ -238,6 +301,24 @@ final class Measurements {
       "SELECT bytes FROM measurements WHERE key=? AND time=?",
       [.key(key), .time(time)]
     ) { sqlite3_column_int64($0, 0) }
+  }
+
+  func trend(_ keys: [String], at time: Double) throws -> [TrendPoint] {
+    // 直近7日間を24時間ごとに区切り、各区間の最後の実測だけを使う。
+    var times: [Double] = []
+    for offset in (0..<7).reversed() {
+      if let stamp = try latest(before: time - Double(offset) * Self.day) { times.append(stamp) }
+    }
+    if times.count == 1, let previous = try latest(before: time.nextDown),
+      previous > time - Self.day { times.insert(previous, at: 0) }
+    guard times.count >= 2 else { return [] }
+    var totals: [Int64] = []
+    for key in keys {
+      let series = try times.compactMap { try value(key, at: $0) }
+      guard series.count == times.count else { continue }
+      totals = totals.isEmpty ? series : zip(totals, series).map(+)
+    }
+    return zip(times, totals).map { TrendPoint(date: Date(timeIntervalSince1970: $0), bytes: $1) }
   }
 
   func totalDelta(_ keys: [String], at time: Double) throws -> Int64? {

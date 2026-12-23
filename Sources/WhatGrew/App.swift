@@ -49,7 +49,7 @@ import SwiftUI
       rootView: Popover(model: model) { [weak self] in self?.open() }.environment(\.liveGlass, true))
     model.onUpdate = { [weak self] in self?.schedule() }
     if !UserDefaults.standard.bool(forKey: "guided") { open() }
-    model.refresh(force: false)
+    model.scan()
     agentPort = AgentBridge.start()
     schedule()
   }
@@ -101,7 +101,8 @@ import SwiftUI
     if window == nil {
       let panel = NSWindow(
         contentViewController: NSHostingController(rootView: MainView(model: model).environment(\.liveGlass, true)))
-      panel.styleMask = [.titled, .closable, .miniaturizable]
+      panel.styleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
+      panel.titlebarAppearsTransparent = true
       panel.title = "WhatGrew"
       panel.isReleasedWhenClosed = false
       panel.center()

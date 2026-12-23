@@ -71,7 +71,7 @@ struct CollapsingRow: ViewModifier {
   func body(content: Content) -> some View {
     let t = min(1, max(0, (progress - 0.32) / 0.68))
     let remaining = 1 - t * t * (3 - 2 * t)
-    let tone = undo ? Color.blue : Risk.green.tint(scheme)
+    let tone = undo ? Palette.action : Risk.green.tint(scheme)
     content
       .background(tone.opacity(0.29 * sin(.pi * progress)))
       .opacity(sqrt(remaining))

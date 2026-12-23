@@ -69,3 +69,46 @@ extension FlowTests {
     }
   }
 }
+
+extension FlowTests {
+  @MainActor func testLocalScanPreview() async throws {
+    guard let dir = ProcessInfo.processInfo.environment["WHATGREW_LOCAL_PREVIEW"] else {
+      throw XCTSkip("Local scan preview is opt-in")
+    }
+    _ = NSApplication.shared
+    let model = Model()
+    let defaults = UserDefaults.standard
+    let previous = defaults.string(forKey: AppLanguage.key)
+    defaults.set("ja", forKey: AppLanguage.key)
+    defer { defaults.set(previous, forKey: AppLanguage.key) }
+    model.scan()
+    for _ in 0..<1200 where model.busy { try await Task.sleep(for: .milliseconds(100)) }
+    XCTAssertFalse(model.busy)
+    XCTAssertNotNil(model.date)
+    defer { model.clearPractice() }
+    for kind in [DevelopmentItem.Kind.worktree, .xcode, .simulator] {
+      let matches = model.development.filter { $0.kind == kind }
+      print("Development", kind, matches.count, capacity(matches.reduce(0) { $0 + $1.bytes }))
+    }
+    let panel = NSHostingView(rootView: DevelopmentView(model: model, theme: .day).background(Color(nsColor: .windowBackgroundColor)))
+    panel.frame.size = CGSize(width: 630, height: 490)
+    panel.layoutSubtreeIfNeeded()
+    let rep = try XCTUnwrap(panel.bitmapImageRepForCachingDisplay(in: panel.bounds))
+    panel.cacheDisplay(in: panel.bounds, to: rep)
+    try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+      .write(to: URL(fileURLWithPath: dir).appendingPathComponent("development.png"))
+    for prefix in ["gradle-", "npx", "xcode"] {
+      let targets = model.menuTargets.filter { $0.id.hasPrefix(prefix) }
+      print("Scan", prefix, targets.count, capacity(targets.reduce(0) { $0 + $1.bytes }))
+    }
+    let view = NSHostingView(rootView: MainView(model: model).background(Color(nsColor: .windowBackgroundColor)))
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 540),
+                          styleMask: [.titled], backing: .buffered, defer: false)
+    window.contentView = view
+    view.layoutSubtreeIfNeeded()
+    let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+    view.cacheDisplay(in: view.bounds, to: bitmap)
+    try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+      .write(to: URL(fileURLWithPath: dir).appendingPathComponent("scan.png"))
+  }
+}

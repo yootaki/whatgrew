@@ -15,11 +15,62 @@ struct Rule: Codable, Identifiable {
 
   // ルールの誤編集で移動権限が増えないよう、許可する組だけを独立して固定。
   private static let allowed = [
+    "npx": "~/.npm/_npx",
     "uv": "~/.cache/uv", "playwright": "~/Library/Caches/ms-playwright",
     "npm": "~/.npm/_cacache", "pnpm": "~/Library/Caches/pnpm",
     "pip": "~/Library/Caches/pip", "homebrew": "~/Library/Caches/Homebrew/downloads",
     "xcode": "~/Library/Developer/Xcode/DerivedData", "yarn": "~/Library/Caches/Yarn",
   ]
+
+  static func gradle(_ version: String) -> Rule? {
+    guard version.utf8.count <= 32,
+      version.wholeMatch(of: #/[0-9]+(?:\.[0-9]+){1,2}/#) != nil else { return nil }
+    return Rule(id: "gradle-" + version, name: "Gradle \(version) · Transforms",
+      path: "~/.gradle/caches/\(version)/transforms",
+      reason: "ビルド時に変換したライブラリです。", impact: "次のビルドで再生成します。",
+      command: "", risk: .green)
+  }
+
+  static func gradleRules(in root: URL) throws -> [Rule] {
+    guard try DiskUsage.node(root) != nil else { return [] }
+    guard try Identity.checked(root).type == S_IFDIR else { throw SafetyError.unsafe }
+    return try FileManager.default.contentsOfDirectory(atPath: root.path).sorted().compactMap { version in
+      guard let rule = gradle(version) else { return nil }
+      let folder = root.appendingPathComponent(version)
+      guard try DiskUsage.node(folder).map({ $0.st_mode & S_IFMT == S_IFDIR }) == true else { return nil }
+      return rule
+    }
+  }
+
+  var splitLength: Int? {
+    if id == "npx" { return 16 }
+    return id.hasPrefix("gradle-") && !id.contains("/") ? 32 : nil
+  }
+
+  static func validKey(_ key: String, length: Int) -> Bool {
+    key.utf8.count == length && key.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+  }
+
+  func part(_ key: String) -> Rule? {
+    guard let length = splitLength, Self.validKey(key, length: length), authorized else { return nil }
+    let title = id == "npx" ? "npx" : name
+    return Rule(id: id + "/" + key, name: title + " · " + key.prefix(8),
+      path: path + "/" + key, reason: reason, impact: impact, command: "", risk: .green)
+  }
+
+  private var authorized: Bool {
+    if let slash = id.firstIndex(of: "/") {
+      let base = String(id[..<slash])
+      let key = String(id[id.index(after: slash)...])
+      if base == "npx", Self.validKey(key, length: 16) { return path == "~/.npm/_npx/" + key }
+      guard base.hasPrefix("gradle-"), Self.validKey(key, length: 32),
+        let rule = Self.gradle(String(base.dropFirst(7))) else { return false }
+      return path == rule.path + "/" + key
+    }
+    if let fixed = Self.allowed[id] { return fixed == path }
+    guard id.hasPrefix("gradle-") else { return false }
+    return Self.gradle(String(id.dropFirst(7)))?.path == path
+  }
 
   static func load() throws -> [Rule] {
     guard let files = Bundle.module.urls(forResourcesWithExtension: "yaml", subdirectory: "rules"),
@@ -38,6 +89,36 @@ struct Rule: Codable, Identifiable {
     return rules.sorted { $0.id < $1.id }
   }
 
+  var localized: Rule {
+    guard !usesJapanese else { return self }
+    let text: (String, String, String)
+    if id.hasPrefix("gradle-") || id.hasPrefix("npx/") {
+      return Rule(id: id, name: name, path: path, reason: id.hasPrefix("npx/") ? "Packages downloaded by npx." : "Libraries transformed during builds.",
+        impact: id.hasPrefix("npx/") ? "The next run may download packages again." : "The next build will regenerate them.", command: "", risk: risk)
+    }
+    switch id {
+    case "npx": text = ("npx cache", "Packages downloaded by npx.", "The next run may download them again.")
+    case "claude": text = ("Claude settings, credentials and skills", "Stores preferences and chat history.", "Settings and history will be lost.")
+    case "codex": text = ("Codex worktrees", "Parallel tasks create working copies.", "Uncommitted changes and untracked files may be lost.")
+    case "cursor": text = ("Cursor state", "Stores chat and extension data.", "You may lose history and workspace state.")
+    case "env": text = ("Environment variables", "May contain credentials.", "Some tools may stop working.")
+    case "gnupg": text = ("GnuPG keys", "Stores encryption and signing keys.", "You will lose access to encrypted data.")
+    case "homebrew": text = ("Homebrew downloads", "Stores downloaded installers.", "The next install will download them again.")
+    case "huggingface": text = ("Hugging Face models", "Updates may leave multiple versions.", "Models may become unavailable offline.")
+    case "lmstudio": text = ("LM Studio models", "Stores models for local inference.", "Locally customized models may be lost.")
+    case "npm", "yarn": text = (id == "npm" ? "npm cache" : "Yarn cache", "Stores downloaded dependencies.", "The next install will download them again.")
+    case "ollama": text = ("Ollama models", "Stores model weights.", "Local inference will require another download.")
+    case "pip", "uv": text = (id + " cache", "Stores downloaded Python packages.", "The next install will download them again.")
+    case "playwright": text = ("Playwright browsers", "Stores browsers for testing.", "Reinstall the browsers before running tests.")
+    case "pnpm": text = ("pnpm cache", "Stores dependency metadata.", "The next install will download it again.")
+    case "ssh": text = ("SSH keys and settings", "Stores private keys for connections.", "You will lose access to servers.")
+    case "vscode": text = ("VS Code local history", "Stores earlier versions of edited files.", "You will lose the ability to restore local versions.")
+    case "xcode": text = ("Xcode DerivedData", "Builds and indexing create intermediate files.", "The next build will take longer.")
+    default: return self
+    }
+    return Rule(id: id, name: text.0, path: path, reason: text.1, impact: text.2, command: command, risk: risk)
+  }
+
   static func validate(_ rules: [Rule]) throws {
     var ids = Set<String>()
     for rule in rules {
@@ -46,7 +127,7 @@ struct Rule: Codable, Identifiable {
         parts.allSatisfy({ !["", ".", ".."].contains($0) }),
         [rule.id, rule.name, rule.reason, rule.impact].allSatisfy({ !$0.isEmpty }),
         rule.path.rangeOfCharacter(from: .controlCharacters) == nil,
-        rule.risk != .green || allowed[rule.id] == rule.path,
+        rule.risk != .green || rule.authorized,
         rule.risk != .red || rule.command.isEmpty
       else { throw SafetyError.invalidRule }
       if rule.risk == .green {
@@ -60,7 +141,7 @@ struct Rule: Codable, Identifiable {
   }
 }
 
-private struct Identity: Equatable {
+struct Identity: Equatable {
   let volume: dev_t
   let inode: ino_t
   let type: mode_t
@@ -83,8 +164,10 @@ struct Ticket: Equatable {
   private let url: URL
   private let identity: Identity
   private let parent: Identity
+  private let requireOldBuild: Bool
 
-  fileprivate init(url: URL, directory: Bool) throws {
+  fileprivate init(url: URL, directory: Bool, requireOldBuild: Bool = false) throws {
+    self.requireOldBuild = requireOldBuild
     self.url = url
     parent = try Identity.checked(url.deletingLastPathComponent())
     identity = try Identity.checked(url)
@@ -96,7 +179,7 @@ struct Ticket: Equatable {
   static func capture(_ rule: Rule) throws -> Ticket {
     guard rule.risk == .green else { throw SafetyError.unsafe }
     try Rule.validate([rule])
-    return try Ticket(url: rule.url, directory: true)
+    return try Ticket(url: rule.url, directory: true, requireOldBuild: rule.id == "xcode")
   }
 
   private func verify() throws {
@@ -121,12 +204,18 @@ struct Ticket: Equatable {
     }
   }
 
+  private static let protectedNames: Set<String> = [
+    ".ssh", ".claude", ".codex", ".git", ".aws", ".gnupg", "skills",
+    "memory", "memory.md", "credentials", "auth.json", "id_rsa", "id_ed25519",
+  ]
+
+  static func isProtected(_ child: URL) -> Bool {
+    let name = child.lastPathComponent.lowercased()
+    return protectedNames.contains(name) || name == ".env" || name.hasPrefix(".env.") || name.hasSuffix(".pem")
+  }
+
   static func inspectContents(_ url: URL) throws {
     let identity = try Identity.checked(url)
-    let protected = Set([
-      ".ssh", ".claude", ".codex", ".git", ".aws", ".gnupg", "skills",
-      "memory", "memory.md", "credentials", "auth.json", "id_rsa", "id_ed25519",
-    ])
     var failed = false
     guard
       let entries = FileManager.default.enumerator(
@@ -137,9 +226,7 @@ struct Ticket: Equatable {
         })
     else { throw SafetyError.unsafe }
     for case let child as URL in entries {
-      let name = child.lastPathComponent.lowercased()
-      guard !protected.contains(name), name != ".env", !name.hasPrefix(".env."),
-        !name.hasSuffix(".pem"), try Identity(child).volume == identity.volume
+      guard !isProtected(child), try Identity(child).volume == identity.volume
       else {
         throw SafetyError.unsafe
       }
@@ -159,12 +246,44 @@ struct Ticket: Equatable {
     } catch { return nil }
   }
 
-  func trash(ifUnchangedSince stamp: Date? = nil) throws -> Receipt {
+  func trash(ifUnchangedSince stamp: Date? = nil, changes: DirectoryChanges = .init()) throws -> Receipt {
     try verify()
     if identity.type == S_IFDIR {
-      try Self.inspectContents(url)
+      if requireOldBuild {
+        guard let result = try DiskUsage.inspect(url, changes: changes, cutoff: Date().addingTimeInterval(-Discovery.day)),
+          !result.recent, !result.protected else { throw SafetyError.unsafe }
+      } else {
+        try Self.inspectContents(url)
+      }
       try Self.checkIdle(url)
     }
+    return try move(stamp: stamp)
+  }
+
+  #if DEBUG
+  static func captureDerivedData(in home: URL) throws -> Ticket {
+    let temp = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent(".build")
+    guard home.deletingLastPathComponent().path == temp.path,
+      home.lastPathComponent.hasPrefix("whatgrew-test-") else { throw SafetyError.unsafe }
+    return try Ticket(url: home.appendingPathComponent("Library/Developer/Xcode/DerivedData"),
+                      directory: true, requireOldBuild: true)
+  }
+  #endif
+
+  static func trashDevelopment(_ item: DevelopmentItem, home: URL,
+                               changes: inout DirectoryChanges) throws -> Receipt {
+    guard item.canTrash else { throw SafetyError.unsafe }
+    let ticket = try Ticket(url: item.url, directory: true)
+    guard ticket.identity == item.identity, ticket.parent == item.parent else { throw SafetyError.unsafe }
+    try Discovery.revalidate(item, home: home, changes: changes)
+    return try changes.tracking(item, restoring: false) {
+      guard let node = try DiskUsage.node(item.url), FileStamp(node.st_mtimespec) == item.modified
+      else { throw SafetyError.unsafe }
+      return try ticket.move(stamp: nil)
+    }
+  }
+
+  private func move(stamp: Date?) throws -> Receipt {
     try verify()
     if let stamp, modificationDate != stamp { throw SafetyError.unsafe }
     var moved: NSURL?
