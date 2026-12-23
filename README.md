@@ -39,7 +39,7 @@ To make a DMG for local testing, see [Install and distribute](docs/distribution.
 | **Review** | Ollama models, Codex worktrees | Read why it grew and what you would lose |
 | **Protected** | SSH keys, Claude settings and credentials | Nothing. These have no remove button |
 
-The first launch lets you practice with a 4 MB file. After that, rebuildable items go to the Trash without a confirmation, so finish any work in the related tool first. Press **Undo** or <kbd>⌘</kbd> <kbd>Z</kbd> within 15 seconds to put them back. Free space increases after you empty the Trash. In the menu, **Select items** keeps the remaining items visible while you can undo a move.
+The first launch lets you practice with a sample file. After that, rebuildable items go to the Trash without a confirmation, so finish any work in the related tool first. Press **Undo** or <kbd>⌘</kbd> <kbd>Z</kbd> within 15 seconds to put them back. Free space increases after you empty the Trash. In the menu, **Select items** keeps the remaining items visible even after the 15-second Undo period ends.
 
 ### Developer files
 

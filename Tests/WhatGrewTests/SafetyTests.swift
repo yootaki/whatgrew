@@ -166,3 +166,20 @@ extension SafetyTests {
     }
   }
 }
+
+extension SafetyTests {
+  func testCombiningMarkCannotHideOpenFileOrProtectedName() throws {
+    let target = URL(fileURLWithPath: "/private/tmp/パス")
+    for mark in ["\u{3099}", "\u{0301}"] {
+      let data = Data("p1\nn/tmp/パス/\(mark)open\n".utf8)
+      XCTAssertThrowsError(try Ticket.checkOpenPaths(target, data: data)) {
+        XCTAssertEqual($0 as? SafetyError, .busy)
+      }
+      XCTAssertTrue(Ticket.isProtected(target.appendingPathComponent(".env." + mark + "local")))
+      let rule = Rule(id: "custom", name: "Custom", path: "~/.cache/uv/" + mark + "data",
+                      reason: "a", impact: "b", command: "", risk: .red)
+      let uv = try XCTUnwrap(Rule.load().first { $0.id == "uv" })
+      XCTAssertThrowsError(try Rule.validate([uv, rule]))
+    }
+  }
+}

@@ -20,7 +20,8 @@ struct ProjectFolders {
     }
   }
 
-  static let builtIn = ["development", "dev"]
+  private static let standard = ["development", "dev"]
+  let builtIn: [String]
   private static let key = "projectFolders"
   let home: URL
   private let defaults: UserDefaults
@@ -29,34 +30,43 @@ struct ProjectFolders {
   init(home: URL = FileManager.default.homeDirectoryForCurrentUser, defaults: UserDefaults = .standard) {
     self.home = home
     self.defaults = defaults
-    names = Self.additional(in: defaults)
-  }
-
-  static func additional(in defaults: UserDefaults = .standard) -> [String] {
-    let names = defaults.stringArray(forKey: key) ?? []
-    return Set(names.filter {
-      !$0.isEmpty && !$0.contains("/") && !$0.hasPrefix(".") && !builtIn.contains($0)
-    }).sorted()
+    // APFSでは入力した綴りと実名が違うことがある。検査と表示に同じ実名を使う。
+    let children = (try? FileManager.default.contentsOfDirectory(atPath: home.path)) ?? []
+    func actual(_ name: String) -> String? {
+      children.first { $0 == name } ?? children.first { $0.lowercased() == name.lowercased() }
+    }
+    builtIn = Self.standard.compactMap { name in
+      guard let found = actual(name), let info = try? DiskUsage.node(home.appendingPathComponent(found)),
+        info.st_mode & S_IFMT == S_IFDIR else { return nil }
+      return found
+    }
+    var seen = Set(Self.standard)
+    names = (defaults.stringArray(forKey: Self.key) ?? []).compactMap { name in
+      guard !name.isEmpty, !name.containsSlash, !name.startsPath("."),
+        seen.insert(name.lowercased()).inserted else { return nil }
+      return actual(name) ?? name
+    }.sorted()
   }
 
   mutating func add(_ url: URL) throws {
     let name = url.lastPathComponent
-    guard url.isFileURL, !name.isEmpty, !name.contains("/"),
+    guard url.isFileURL, !name.isEmpty, !name.containsSlash,
       url.deletingLastPathComponent().path == home.path else { throw Rejection.location }
-    guard !name.hasPrefix(".") else { throw Rejection.hidden }
+    guard !name.startsPath(".") else { throw Rejection.hidden }
+    let current = Self(home: home, defaults: defaults).names
+    guard !(Self.standard + current).contains(where: { $0.lowercased() == name.lowercased() })
+    else { throw Rejection.duplicate }
     guard let info = try? DiskUsage.node(url) else { throw Rejection.missing }
     guard info.st_mode & S_IFMT != S_IFLNK, url.resolvingSymlinksInPath().path == url.path else {
       throw Rejection.link
     }
     guard info.st_mode & S_IFMT == S_IFDIR else { throw Rejection.missing }
-    let current = Self.additional(in: defaults)
-    guard !(Self.builtIn + current).contains(name) else { throw Rejection.duplicate }
     names = (current + [name]).sorted()
     defaults.set(names, forKey: Self.key)
   }
 
   mutating func remove(_ name: String) {
-    names = Self.additional(in: defaults).filter { $0 != name }
+    names = Self(home: home, defaults: defaults).names.filter { $0.lowercased() != name.lowercased() }
     defaults.set(names, forKey: Self.key)
   }
 }

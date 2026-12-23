@@ -1,6 +1,23 @@
 import Darwin
 import Foundation
 
+// 区切りの直後に結合文字があっても、スラッシュやドットを独立したバイトとして扱う。
+extension String {
+  func startsPath(_ prefix: String) -> Bool {
+    utf8.starts(with: prefix.utf8)
+  }
+
+  func endsPath(_ suffix: String) -> Bool {
+    utf8.suffix(suffix.utf8.count).elementsEqual(suffix.utf8)
+  }
+
+  var containsSlash: Bool { utf8.contains(UInt8(ascii: "/")) }
+
+  var pathParts: [String] {
+    utf8.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false).map { String(decoding: $0, as: UTF8.self) }
+  }
+}
+
 enum Risk: String, Codable { case green, yellow, red }
 enum SafetyError: Error { case busy, invalidRule, unsafe, missingReceipt }
 
@@ -13,7 +30,7 @@ struct Rule: Codable, Identifiable {
   }
 
   func url(in home: URL) -> URL {
-    home.appendingPathComponent(String(path.dropFirst(2)))
+    home.appendingPathComponent(String(decoding: path.utf8.dropFirst(2), as: UTF8.self))
   }
 
   // ルールの誤編集で移動権限が増えないよう、許可する組だけを独立して固定。
@@ -47,7 +64,7 @@ struct Rule: Codable, Identifiable {
 
   var splitLength: Int? {
     if id == "npx" { return 16 }
-    return id.hasPrefix("gradle-") && !id.contains("/") ? 32 : nil
+    return id.hasPrefix("gradle-") && !id.containsSlash ? 32 : nil
   }
 
   static func validKey(_ key: String, length: Int) -> Bool {
@@ -62,9 +79,10 @@ struct Rule: Codable, Identifiable {
   }
 
   private var authorized: Bool {
-    if let slash = id.firstIndex(of: "/") {
-      let base = String(id[..<slash])
-      let key = String(id[id.index(after: slash)...])
+    if id.containsSlash {
+      let parts = id.pathParts
+      guard parts.count == 2 else { return false }
+      let base = parts[0], key = parts[1]
       if base == "npx", Self.validKey(key, length: 16) { return path == "~/.npm/_npx/" + key }
       guard base.hasPrefix("gradle-"), Self.validKey(key, length: 32),
         let rule = Self.gradle(String(base.dropFirst(7))) else { return false }
@@ -95,9 +113,9 @@ struct Rule: Codable, Identifiable {
   var localized: Rule {
     guard !usesJapanese else { return self }
     let text: (String, String, String)
-    if id.hasPrefix("gradle-") || id.hasPrefix("npx/") {
-      return Rule(id: id, name: name, path: path, reason: id.hasPrefix("npx/") ? "Packages downloaded by npx." : "Libraries transformed during builds.",
-        impact: id.hasPrefix("npx/") ? "The next run may download packages again." : "The next build will regenerate them.", command: "", risk: risk)
+    if id.hasPrefix("gradle-") || id.startsPath("npx/") {
+      return Rule(id: id, name: name, path: path, reason: id.startsPath("npx/") ? "Packages downloaded by npx." : "Libraries transformed during builds.",
+        impact: id.startsPath("npx/") ? "The next run may download packages again." : "The next build will regenerate them.", command: "", risk: risk)
     }
     switch id {
     case "npx": text = ("npx cache", "Packages downloaded by npx.", "The next run may download them again.")
@@ -125,7 +143,7 @@ struct Rule: Codable, Identifiable {
   static func validate(_ rules: [Rule]) throws {
     var ids = Set<String>()
     for rule in rules {
-      let parts = rule.path.components(separatedBy: "/")
+      let parts = rule.path.pathParts
       guard ids.insert(rule.id).inserted, parts.first == "~", parts.count > 1,
         parts.allSatisfy({ !["", ".", ".."].contains($0) }),
         [rule.id, rule.name, rule.reason, rule.impact].allSatisfy({ !$0.isEmpty }),
@@ -135,9 +153,9 @@ struct Rule: Codable, Identifiable {
       else { throw SafetyError.invalidRule }
       if rule.risk == .green {
         for other in rules where other.id != rule.id {
-          let lhs = rule.path.lowercased() + "/"
-          let rhs = other.path.lowercased() + "/"
-          guard !lhs.hasPrefix(rhs), !rhs.hasPrefix(lhs) else { throw SafetyError.invalidRule }
+          let lhs = rule.path.lowercased().precomposedStringWithCanonicalMapping + "/"
+          let rhs = other.path.lowercased().precomposedStringWithCanonicalMapping + "/"
+          guard !lhs.startsPath(rhs), !rhs.startsPath(lhs) else { throw SafetyError.invalidRule }
         }
       }
     }
@@ -197,7 +215,7 @@ struct Ticket: Equatable {
     task.arguments = ["-nP", "-Fp", "+D", url.path]
     let result = try Command.run(task, limit: limit, output: .combined)
     if result.data.first == Character("p").asciiValue || result.status == 0 { throw SafetyError.busy }
-    guard result.status == 1, result.data.isEmpty else { throw SafetyError.unsafe }
+    guard result.status == 1, result.data.isEmpty else { throw Command.Failure.unavailable }
   }
 
   static func finalCheck(_ url: URL, tool: URL = URL(fileURLWithPath: "/usr/sbin/lsof"),
@@ -206,26 +224,27 @@ struct Ticket: Equatable {
     task.executableURL = tool
     task.arguments = ["-nP", "-Fpn"]
     let result = try Command.run(task, limit: limit)
-    guard result.status == 0 else { throw SafetyError.unsafe }
+    guard result.status == 0 else { throw Command.Failure.unavailable }
     try checkOpenPaths(url, data: result.data)
   }
 
   static func checkOpenPaths(_ url: URL, data: Data) throws {
     // 標準のAPFSは大文字小文字を区別しないため、表記が違っても同じ場所とみなす。
     func canonical(_ path: String) -> String {
-      (path.hasPrefix("/private/") ? String(path.dropFirst(8)) : path).lowercased()
+      let normalized = path.lowercased().precomposedStringWithCanonicalMapping
+      return normalized.startsPath("/private/") ? String(normalized.dropFirst(8)) : normalized
     }
     let target = canonical(url.path)
     let prefix = target + "/"
     var foundPath = false
     guard data.first == UInt8(ascii: "p"), target.rangeOfCharacter(from: .controlCharacters) == nil
-    else { throw SafetyError.unsafe }
-    for line in String(decoding: data, as: UTF8.self).components(separatedBy: "\n") where line.hasPrefix("n/") {
+    else { throw Command.Failure.unavailable }
+    for line in String(decoding: data, as: UTF8.self).components(separatedBy: "\n") where line.startsPath("n/") {
       foundPath = true
       let path = canonical(unescape(String(line.dropFirst())))
-      if path == target || path.hasPrefix(prefix) { throw SafetyError.busy }
+      if path == target || path.startsPath(prefix) { throw SafetyError.busy }
     }
-    guard foundPath else { throw SafetyError.unsafe }
+    guard foundPath else { throw Command.Failure.unavailable }
   }
 
   // lsof はロケールにより UTF-8 の各バイトを \xHH で出力し、実際の \ は二重にする。
@@ -259,7 +278,7 @@ struct Ticket: Equatable {
 
   static func isProtected(_ child: URL) -> Bool {
     let name = child.lastPathComponent.lowercased()
-    return protectedNames.contains(name) || name == ".env" || name.hasPrefix(".env.") || name.hasSuffix(".pem")
+    return protectedNames.contains(name) || name == ".env" || name.startsPath(".env.") || name.endsPath(".pem")
   }
 
   static func inspectContents(_ url: URL) throws {
@@ -318,7 +337,7 @@ struct Ticket: Equatable {
     try Rule.validate([rule])
     let temp = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent(".build")
     guard home.deletingLastPathComponent().path == temp.path,
-      rule.risk == .green, home.lastPathComponent.hasPrefix("whatgrew-test-") else { throw SafetyError.unsafe }
+      rule.risk == .green, home.lastPathComponent.startsPath("whatgrew-test-") else { throw SafetyError.unsafe }
     return try Ticket(url: rule.url(in: home), directory: true, requireOldBuild: rule.id == "xcode")
   }
   #endif

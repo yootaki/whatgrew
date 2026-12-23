@@ -119,7 +119,7 @@ actor History {
     if let db {
       do {
         if cached == nil { try db.save(readings, at: time) }
-        let keys = rules.filter { $0.risk != .red && !$0.id.contains("/") && readings[$0.id] != nil }.map(\.id)
+        let keys = rules.filter { $0.risk != .red && !$0.id.containsSlash && readings[$0.id] != nil }.map(\.id)
         let compared = try rows.map { row -> Sample in
           guard let bytes = readings[row.id] else { return row }
           return Sample(rule: row.rule, bytes: row.bytes, delta: try db.delta(row.id, bytes: bytes, at: time),

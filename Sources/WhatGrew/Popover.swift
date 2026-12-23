@@ -13,7 +13,9 @@ enum MenuMode {
 
     // 元に戻すボタンの位置に別の移動ボタンがすぐ現れるのを避ける。
     mutating func update(previous: Date?, deadline: Date?, restored: Bool, hasTargets: Bool = false, now: Date = Date()) {
-        if self == .choosing && deadline != nil && hasTargets { return }
+        if self == .choosing && hasTargets {
+            if deadline != nil || (!restored && (previous ?? .distantFuture) <= now) { return }
+        }
         self = .summary
         guard let previous, deadline == nil else { return }
         if restored { self = .restored }
@@ -34,6 +36,7 @@ struct Popover: View {
     private var scheme: ColorScheme { theme.scheme }
     @State var showingInfo = false
     @State var mode: MenuMode = .summary
+    @State var selectionExpired = false
 
     static func ranked(_ rows: [Row], byGrowth: Bool) -> (rows: [Row], byGrowth: Bool) {
         let measured = rows.filter { !$0.practice }
@@ -121,6 +124,12 @@ struct Popover: View {
         .onChange(of: model.deadline) { previous, deadline in
             mode.update(previous: previous, deadline: deadline, restored: previous == model.restoredDeadline,
                         hasTargets: !model.menuTargets.isEmpty && model.step == 0)
+            selectionExpired = mode == .choosing && deadline == nil
+        }
+        .task(id: selectionExpired) {
+            guard selectionExpired else { return }
+            try? await Task.sleep(for: .seconds(1))
+            if !Task.isCancelled { selectionExpired = false }
         }
         .task(id: mode) {
             guard mode.confirmation != nil else { return }
@@ -329,7 +338,7 @@ struct Popover: View {
     }
 
     @ViewBuilder private func actions(_ targets: [Row], realLesson: Bool) -> some View {
-        if let confirmation = mode.confirmation {
+        if let confirmation = (selectionExpired && mode == .choosing ? MenuMode.expired : mode).confirmation {
             Text(confirmation).foregroundStyle(.secondary).frame(height: 35)
         } else if model.needsPracticeRestart {
             Button(tr("もう一度練習", "Practice again"), action: model.tutorial).buttonStyle(ActionStyle())
@@ -340,7 +349,7 @@ struct Popover: View {
                 .foregroundStyle(.secondary).frame(height: 35)
         } else if !realLesson && mode == .summary {
             let total = targets.reduce(0) { $0 + $1.bytes }
-            let label = targets[0].practice ? tr("練習用をゴミ箱へ", "Trash practice file") : tr("再生成可 \(targets.count)件をゴミ箱へ", "Trash \(targets.count) cache\(targets.count == 1 ? "" : "s")")
+            let label = targets[0].practice ? tr("練習用をゴミ箱へ", "Trash practice file") : tr("再生成OK \(targets.count)件をゴミ箱へ", "Trash \(targets.count) cache\(targets.count == 1 ? "" : "s")")
             HStack(spacing: 8) {
                 if model.step == 0 {
                     Button { mode = .choosing } label: {

@@ -14,15 +14,15 @@ struct DevelopmentItem: Identifiable, Equatable {
   fileprivate let treeIdentity: Identity?
   fileprivate let lastUsed: Date?
   var id: String { url.path }
-  var displayPath: String { "~" + url.path.dropFirst(home.path.count) }
+  var displayPath: String { "~/" + url.pathComponents.dropFirst(home.pathComponents.count).joined(separator: "/") }
 
   var canTrash: Bool {
-    kind != .simulator && !id.hasPrefix(home.appendingPathComponent(".claude/worktrees").path + "/")
+    kind != .simulator && !url.pathComponents.starts(with: home.appendingPathComponent(".claude/worktrees").pathComponents)
   }
 
   var parentID: String? {
     if kind == .xcode { return "xcode" }
-    return id.hasPrefix(home.appendingPathComponent(".codex/worktrees").path + "/") ? "codex" : nil
+    return url.pathComponents.starts(with: home.appendingPathComponent(".codex/worktrees").pathComponents) ? "codex" : nil
   }
 }
 
@@ -31,18 +31,18 @@ enum Discovery {
   private static let fm = FileManager.default
 
   // 存在しない場所や条件に合わない項目は件数に含めない。
-  private static func record(_ error: Error, at url: URL, skipped: inout [ScanSkip]) {
+  private static func record(_ error: Error, at url: URL, name: String? = nil, skipped: inout [ScanSkip]) {
     if let error = error as? CocoaError,
       error.code != .fileReadNoSuchFile && error.code != .fileNoSuchFile {
-      skipped.append(.folder(url.lastPathComponent, .unreadable))
+      skipped.append(.folder(name ?? url.lastPathComponent, .unreadable))
     }
   }
 
-  private static func children(_ dir: URL, skipped: inout [ScanSkip]) -> [URL] {
+  private static func children(_ dir: URL, name: String? = nil, skipped: inout [ScanSkip]) -> [URL] {
     do {
       guard try directory(dir) else { return [] }
       var result = [URL]()
-      for name in try fm.contentsOfDirectory(atPath: dir.path) where !name.hasPrefix(".") {
+      for name in try fm.contentsOfDirectory(atPath: dir.path) where !name.startsPath(".") {
         let child = dir.appendingPathComponent(name)
         do {
           if try directory(child) { result.append(child) }
@@ -50,7 +50,7 @@ enum Discovery {
       }
       return result
     } catch {
-      record(error, at: dir, skipped: &skipped)
+      record(error, at: dir, name: name, skipped: &skipped)
       return []
     }
   }
@@ -64,7 +64,7 @@ enum Discovery {
     FileStamp(info.st_mtimespec).isOld(before: cutoff)
   }
 
-  private enum GitFailure: Error { case unavailable }
+  enum GitFailure: Error { case unavailable }
 
   static func git(_ dir: URL, _ args: [String], tool: URL = URL(fileURLWithPath: "/usr/bin/git"),
                   limit: TimeInterval = 30) throws -> (status: Int32, data: Data) {
@@ -73,7 +73,7 @@ enum Discovery {
     task.arguments = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-C", dir.path] + args
     task.environment = ["PATH":"/usr/bin:/bin", "HOME":fm.homeDirectoryForCurrentUser.path,
                         "GIT_TERMINAL_PROMPT":"0", "GIT_CONFIG_NOSYSTEM":"1", "GIT_CONFIG_GLOBAL":"/dev/null"]
-    guard let result = try? Command.run(task, limit: limit),
+    guard let result = try? Command.run(task, limit: limit, output: .requireQuietStderr),
       result.status == 0 || (args.first == "check-ignore" && result.status == 1)
     else { throw GitFailure.unavailable }
     return result
@@ -88,8 +88,12 @@ enum Discovery {
     let data = try git(tree, ["worktree","list","--porcelain","-z"]).data
     guard data.starts(with: "worktree ".utf8), data.last == 0 else { throw GitFailure.unavailable }
     guard data.split(separator: 0).dropFirst().contains(where: { $0.elementsEqual(("worktree " + tree.path).utf8) }),
-      try git(tree, ["check-ignore","-q","--",path + "/"]).status == 0 else { return false }
-    return try git(tree, ["ls-files","-z","--",path]).data.isEmpty
+      try git(tree, ["check-ignore","-q","--","./" + path + "/"]).status == 0 else { return false }
+    return try !tracked(path, in: tree)
+  }
+
+  static func tracked(_ path: String, in tree: URL) throws -> Bool {
+    try !git(tree, ["ls-files","-z","--",":(icase,literal)" + path]).data.isEmpty
   }
 
   // ディレクトリの日時だけでは、既存ソースの上書きを検出できない。
@@ -97,8 +101,8 @@ enum Discovery {
     let files = try git(tree, ["ls-files","-z","--cached","--others","--exclude-standard"]).data
     for entry in files.split(separator: 0) {
       try Task.checkCancellation()
-      guard let name = String(bytes: entry, encoding: .utf8), !name.hasPrefix("/"),
-        !name.split(separator: "/").contains(".."),
+      guard let name = String(bytes: entry, encoding: .utf8), !name.startsPath("/"),
+        !name.pathParts.contains(".."),
         let info = try DiskUsage.node(tree.appendingPathComponent(name, isDirectory: false)),
         old(info, before: cutoff) else { return false }
     }
@@ -129,14 +133,19 @@ enum Discovery {
     var roots = ["worktrees", ".codex/worktrees", ".t3/worktrees", ".claude/worktrees"].map {
       home.appendingPathComponent($0)
     }
-    for parent in (ProjectFolders.builtIn + ProjectFolders.additional()).sorted() {
+    let folders = ProjectFolders(home: home)
+    for parent in (folders.builtIn + folders.names).sorted() {
       roots += children(home.appendingPathComponent(parent), skipped: &skipped).map {
         $0.appendingPathComponent(".claude/worktrees")
       }
     }
     var result = [URL]()
     for root in roots {
-      for group in children(root, skipped: &skipped) {
+      let parent = root.deletingLastPathComponent()
+      let project = parent.deletingLastPathComponent()
+      let owner = parent.lastPathComponent == ".claude" && project.path != home.path ? project : parent
+      let label = owner.path == home.path ? "~/worktrees" : owner.lastPathComponent + " · worktrees"
+      for group in children(root, name: label, skipped: &skipped) {
         do {
           if try DiskUsage.node(group.appendingPathComponent(".git")) != nil {
             result.append(group)
@@ -159,6 +168,7 @@ enum Discovery {
     var checkedSources = false
     for path in outputs {
       let url = tree.appendingPathComponent(path)
+      let label = tree.lastPathComponent + " · " + path
       if let target, url.path != target.path { continue }
       do {
         guard try directory(url), try ignored(path, in: tree) else { continue }
@@ -166,7 +176,7 @@ enum Discovery {
           guard try inactive(tree, before: cutoff) else { break }
           checkedSources = true
         }
-        items.append(try candidate(.worktree, name: tree.lastPathComponent + " · " + path,
+        items.append(try candidate(.worktree, name: label,
                                    url: url, home: home, cutoff: cutoff, tree: tree))
       } catch {
         if target != nil || error is CancellationError { throw error }
@@ -174,7 +184,7 @@ enum Discovery {
           skipped.append(.folder(tree.lastPathComponent, .git))
           break
         }
-        record(error, at: url, skipped: &skipped)
+        record(error, at: url, name: label, skipped: &skipped)
       }
     }
     return items
@@ -239,7 +249,7 @@ enum Discovery {
     guard let result = try DiskUsage.inspect(item.url, cutoff: cutoff), !result.recent, !result.protected,
       result.bytes == item.bytes else { throw SafetyError.unsafe }
     guard let tree = item.tree else { return }
-    let path = String(item.url.path.dropFirst(tree.path.count + 1))
+    let path = item.url.pathComponents.dropFirst(tree.pathComponents.count).joined(separator: "/")
     guard try ignored(path, in: tree), try inactive(tree, before: cutoff) else { throw SafetyError.unsafe }
   }
 

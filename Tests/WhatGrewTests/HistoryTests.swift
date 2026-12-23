@@ -234,3 +234,19 @@ extension ScanTests {
     try assertMeasured(try await scan(force: false))
   }
 }
+
+extension ScanTests {
+  func testSkippedWorktreeRootsIdentifyTheirProjects() async throws {
+    let roots = ["Alpha", "Beta"].map { home.appendingPathComponent("dev/" + $0 + "/.claude/worktrees") }
+    for dir in roots {
+      try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+      try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: dir.path)
+    }
+    defer { for dir in roots { try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path) } }
+    let names = try await scan().skippedItems.map(\.description)
+    XCTAssertEqual(Set(names).count, 2)
+    for project in ["Alpha", "Beta"] {
+      XCTAssertTrue(names.contains { $0.contains(project + " · worktrees") })
+    }
+  }
+}

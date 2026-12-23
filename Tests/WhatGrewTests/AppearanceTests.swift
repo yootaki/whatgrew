@@ -198,7 +198,7 @@ extension AppearanceTests {
       Sample(rule: try rule(id), bytes: id == "xcode" ? 2_300_000_000 : 400_000_000,
              delta: nil, ticket: id == "ollama" ? nil : fixture.ticket)
     }
-    let issues: [ScanSkip] = [.rule(try rule("pip"), .link), .rule(try rule("uv"), .unreadable)]
+    let issues: [ScanSkip] = [.folder("Atlas · build", .unreadable), .folder("Beacon · build", .unreadable)]
     let date = Date()
     let baseline = Snapshot(date: date, rows: samples, skipped: 0, totalDelta: nil)
     model.display(baseline)
@@ -234,6 +234,12 @@ extension AppearanceTests {
     moving.beat = nil
     try capture(Popover(model: moving, open: {}, mode: .choosing), name: "menu-choosing", dark: false, width: 320)
     await moving.undo()
+    var mode = MenuMode.choosing
+    mode.update(previous: .distantPast, deadline: nil, restored: false, hasTargets: !model.menuTargets.isEmpty)
+    XCTAssertEqual(mode, .choosing)
+    model.display(baseline)
+    try capture(Popover(model: model, open: {}, mode: mode, selectionExpired: true),
+                name: "menu-expired", dark: false, width: 320)
     try developmentSurfaces()
   }
 
@@ -264,7 +270,16 @@ extension AppearanceTests {
     let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
     defaults.set(["Projects", "Studio"], forKey: "projectFolders")
+    try fm.createDirectory(at: home.appendingPathComponent("Dev"), withIntermediateDirectories: true)
     let folders = ProjectFolders(home: home, defaults: defaults)
+    XCTAssertEqual(folders.builtIn, ["Dev"])
+    let issues: [ScanSkip] = [.folder("Atlas · build", .unreadable), .folder("Beacon · build", .unreadable)]
+    model.display(Snapshot(date: Date(), rows: [], skipped: issues.count, totalDelta: nil,
+                           development: items, skippedItems: issues))
+    try capture(DevelopmentView(model: model, theme: .day), name: "development-skipped", dark: false, width: 630)
+    model.announce = { _ in }
+    model.scanDidFail()
+    try capture(DevelopmentView(model: model, theme: .day), name: "development-failed", dark: false, width: 630)
     try capture(SearchFoldersView(model: model, theme: .day, folders: folders), name: "folders", dark: false, width: 460)
     try capture(SearchFoldersView(model: model, theme: .day, folders: folders, rejection: .link),
                 name: "folders-rejected", dark: false, width: 460)

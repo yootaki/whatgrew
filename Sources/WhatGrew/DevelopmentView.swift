@@ -28,6 +28,7 @@ struct DevelopmentView: View {
       Text(tr("ビルド成果物の移動は15秒以内なら取り消せます。シミュレータは個別に削除し、元に戻せません。",
               "You can undo moving builds for 15 seconds. Simulators are deleted individually and can’t be restored."))
         .font(.callout).foregroundStyle(.secondary)
+      ScanStatus(model: model)
       if model.development.isEmpty {
         ContentUnavailableView(tr("該当する項目はありません", "No matching items"), systemImage: "folder.badge.checkmark")
           .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -109,7 +110,8 @@ struct DevelopmentView: View {
         ProgressView().controlSize(.small)
         Text(model.scanning ? tr("計測中…", "Scanning…") : tr("処理中…", "Working…"))
       }
-    } else if !model.notice.isEmpty && !model.notice.hasSuffix(tr("をゴミ箱に移動しました", " moved to Trash")) {
+    } else if !model.notice.isEmpty && model.notice != model.skippedNotice && model.notice != model.scanFailureNotice
+      && !model.notice.hasSuffix(tr("をゴミ箱に移動しました", " moved to Trash")) {
       Text(model.notice).font(.callout).lineLimit(2).help(model.notice)
     }
     if let deadline = model.deadline { UndoBar(model: model, deadline: deadline) }
@@ -123,6 +125,27 @@ struct DevelopmentView: View {
               systemImage: "trash")
       }.buttonStyle(ActionStyle(primary: true))
         .disabled(!model.canCleanDevelopment || builds.isEmpty)
+    }
+  }
+}
+
+private struct ScanStatus: View {
+  @ObservedObject var model: Model
+
+  var body: some View {
+    if model.scanFailed || model.date != nil {
+      HStack {
+        if model.scanFailed {
+          Label(model.scanFailureNotice, systemImage: "exclamationmark.triangle")
+        }
+        Spacer()
+        if model.date != nil {
+          Label(tr("\(model.skippedCount)件未計測", "Skipped: \(model.skippedCount)"),
+                systemImage: model.skippedCount == 0 ? "checkmark.circle" : "exclamationmark.triangle")
+            .fixedSize().help(model.skippedNotice).accessibilityLabel(model.skippedNotice)
+        }
+      }
+      .font(.callout)
     }
   }
 }
@@ -147,11 +170,11 @@ struct SearchFoldersView: View {
         .fixedSize(horizontal: false, vertical: true)
       ScrollView {
         VStack(spacing: 0) {
-          ForEach(ProjectFolders.builtIn + folders.names, id: \.self) { name in
+          ForEach(folders.builtIn + folders.names, id: \.self) { name in
             HStack {
               Label(name, systemImage: "folder").lineLimit(1).truncationMode(.middle)
               Spacer()
-              if ProjectFolders.builtIn.contains(name) {
+              if folders.builtIn.contains(name) {
                 Text(tr("標準", "Default")).font(.caption).foregroundStyle(.secondary)
               } else {
                 Button(tr("外す", "Remove")) {
@@ -169,6 +192,7 @@ struct SearchFoldersView: View {
         }
       }
       .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12))
+      ScanStatus(model: model)
       if let rejection {
         Label(rejection.localizedDescription, systemImage: "exclamationmark.triangle").font(.callout)
       }
@@ -197,12 +221,7 @@ struct SearchFoldersView: View {
     panel.prompt = tr("追加", "Add")
     panel.message = tr("ホーム直下のフォルダを選んでください。", "Choose a folder directly inside your home folder.")
     guard panel.runModal() == .OK, let url = panel.url, model.canScan else { return }
-    do {
-      try folders.add(url)
-      rejection = nil
-      model.scan()
-    } catch {
-      rejection = (error as? ProjectFolders.Rejection) ?? .missing
-    }
+    rejection = model.addSearchFolder(url, to: &folders)
+    if rejection == nil { model.scan() }
   }
 }

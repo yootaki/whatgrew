@@ -36,9 +36,9 @@ final class DevelopmentCleanupTests: XCTestCase {
     XCTAssertEqual(p.terminationStatus, 0)
   }
 
-  private func worktree(_ folder: String = ".codex/worktrees") throws -> URL {
+  private func worktree(_ folder: String = ".codex/worktrees", group: String = "group") throws -> URL {
     let repo = home.appendingPathComponent("main")
-    let tree = home.appendingPathComponent(folder + "/group/old tree")
+    let tree = home.appendingPathComponent(folder + "/" + group + "/old tree")
     try fm.createDirectory(at: repo, withIntermediateDirectories: true)
     try git(repo,"init","-q")
     try "build/\n.dart_tool/\n".write(to: repo.appendingPathComponent(".gitignore"), atomically: true, encoding: .utf8)
@@ -702,5 +702,99 @@ final class CommandTests: XCTestCase {
       XCTAssertThrowsError(try Command.run(missing, limit: 2))
     }
     XCTAssertLessThanOrEqual(count(), before + 2)
+  }
+}
+
+extension DevelopmentCleanupTests {
+  func testTrackedCaseVariantsExcludeBuildAndNestedPods() throws {
+    let tree = try worktree()
+    let ignore = tree.appendingPathComponent(".gitignore")
+    try "build/\nios/Pods/\n".write(to: ignore, atomically: false, encoding: .utf8)
+    try age(ignore)
+    try artifact(tree.appendingPathComponent("ios/Pods"))
+    try age(tree)
+    let original = try Discovery.scan(home: home)
+    XCTAssertEqual(original.count, 2)
+    let hash = try Discovery.git(tree, ["rev-parse", "HEAD:.gitignore"]).data
+    let blob = String(decoding: hash, as: UTF8.self).trimmingCharacters(in: .newlines)
+    for path in ["Build/data", "iOS/Pods/data"] {
+      try git(tree, "update-index", "--add", "--cacheinfo", "100644", blob, path)
+    }
+    let index = try Discovery.git(tree, ["ls-files", "-z"]).data
+    XCTAssertTrue(String(decoding: index, as: UTF8.self).contains("Build/data"))
+    XCTAssertTrue(try Discovery.scan(home: home).isEmpty)
+    for item in original {
+      XCTAssertThrowsError(try Discovery.recheck(item, cutoff: Date().addingTimeInterval(-Discovery.day)))
+    }
+  }
+
+  func testIncompleteGitListingBlocksRevalidationAndCountsOnce() throws {
+    let tree = try worktree()
+    let item = try XCTUnwrap(Discovery.scan(home: home).first)
+    let source = tree.appendingPathComponent("sources")
+    try artifact(source)
+    try age(tree)
+    try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: source.path)
+    defer { try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: source.path) }
+    var skipped = [ScanSkip]()
+    XCTAssertTrue(try Discovery.scan(home: home, skipped: &skipped).isEmpty)
+    XCTAssertEqual(skipped.count, 1)
+    XCTAssertTrue(skipped.first?.description.contains("Git") == true)
+    XCTAssertThrowsError(try Discovery.revalidate(item, home: home))
+    XCTAssertThrowsError(try Discovery.recheck(item, cutoff: Date().addingTimeInterval(-Discovery.day)))
+  }
+
+  func testCombiningMarkAfterWorktreeRoot() throws {
+    _ = try worktree(".claude/worktrees", group: "\u{0301}group")
+    let items = try Discovery.scan(home: home)
+    XCTAssertEqual(items.count, 2)
+    XCTAssertTrue(items.allSatisfy { !$0.canTrash })
+  }
+
+  func testCombiningMarkWithCodexParent() throws {
+    _ = try worktree(group: "\u{3099}group")
+    let items = try Discovery.scan(home: home)
+    XCTAssertEqual(items.count, 2)
+    XCTAssertTrue(items.allSatisfy { $0.parentID == "codex" })
+  }
+
+  func testCapitalizedStandardFolderIsScanned() throws {
+    _ = try worktree("Dev/Example/.claude/worktrees")
+    let items = try Discovery.scan(home: home)
+    XCTAssertEqual(items.count, 2)
+    XCTAssertTrue(items.allSatisfy { $0.displayPath.hasPrefix("~/Dev/Example/") })
+  }
+
+  @MainActor func testGitVerificationFailureHasOwnMessage() async throws {
+    let tree = try worktree()
+    let model = try model()
+    let item = try XCTUnwrap(model.developmentBuilds.first)
+    try "gitdir: missing\n".write(to: tree.appendingPathComponent(".git"), atomically: false, encoding: .utf8)
+    model.trashDevelopment([item])
+    try await waitForMove(model)
+    XCTAssertTrue(model.notice.contains(tr("確認できませんでした", "Couldn’t verify")))
+    XCTAssertTrue(fm.fileExists(atPath: item.url.path))
+  }
+
+  func testTrackedPathsTreatSpecialCharactersLiterally() throws {
+    let tree = try worktree()
+    try git(tree, "add", "-f", "build/data")
+    for path in ["b*ild", "b[ui]ild", "b?ild", ":(glob)build"] {
+      XCTAssertFalse(try Discovery.tracked(path, in: tree))
+    }
+    try artifact(tree.appendingPathComponent("b[ui]ild"))
+    try git(tree, "add", "-f", "--", ":(literal)b[ui]ild/data")
+    XCTAssertTrue(try Discovery.tracked("B[ui]ild", in: tree))
+  }
+
+  func testUnreadableBuildHasTreeName() throws {
+    let tree = try worktree()
+    let build = tree.appendingPathComponent("build")
+    try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: build.path)
+    defer { try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: build.path) }
+    var skipped = [ScanSkip]()
+    _ = try Discovery.scan(home: home, skipped: &skipped)
+    XCTAssertEqual(skipped.count, 1)
+    XCTAssertTrue(skipped.first?.description.contains("old tree · build") == true)
   }
 }
