@@ -223,20 +223,44 @@ extension AutoRescanTests {
     XCTAssertEqual(updates, 1)
   }
 
-  func testElapsedDeadlineEndsEvenIfClockWentBack() async throws {
-    let file = try Practice.create()
-    defer { file.discard() }
-    let model = fixture()
-    model.rows = [Row(try sample("uv", 20, file))]
-    model.trashAll()
+  // 予約された待ち時間を記録し、テストが実時間の経過を進める。
+  private final class Timers {
+    var delays = [TimeInterval]()
+    var waiting = [CheckedContinuation<Void, Never>]()
+    func finish(_ index: Int) async throws {
+      for _ in 0..<100 where waiting.count <= index { try await Task.sleep(for: .milliseconds(2)) }
+      waiting[index].resume()
+      try await Task.sleep(for: .milliseconds(30))
+    }
+  }
+
+  func testClockGoingBackKeepsEachUndoPeriod() async throws {
+    let a = try Practice.create(), b = try Practice.create()
+    defer { a.discard(); b.discard() }
+    let timers = Timers()
+    let model = Model(now: { self.instant }, wait: { delay in
+      await withCheckedContinuation { timers.delays.append(delay); timers.waiting.append($0) }
+    }, scanner: fixture().scanner)
+    model.announce = { _ in }
+    model.rows = try [sample("uv", 20, a), sample("npm", 5, b)].map(Row.init)
+    model.trash(model.rows[0])
     try await settle(model)
-    let deadline = try XCTUnwrap(model.deadline)
-    instant.addTimeInterval(-3600)
-    model.checkExpiry()
-    XCTAssertEqual(model.deadline, deadline)
-    model.checkExpiry(through: deadline)
+    instant.addTimeInterval(4 - 3600)
+    model.trash(model.rows[0])
+    try await settle(model)
+    for _ in 0..<100 where timers.waiting.count < 3 { try await Task.sleep(for: .milliseconds(2)) }
+    XCTAssertEqual(timers.delays, [15, 15, 15])
+    let latest = try XCTUnwrap(model.deadline)
+    // 延長前の予約は無効。1件目の期限が終わっても、2件目は取り消せる。
+    try await timers.finish(0)
+    XCTAssertEqual(model.undoBytes, 5)
+    try await timers.finish(1)
+    XCTAssertEqual(model.deadline, latest)
+    XCTAssertFalse(model.autoScanning)
+    XCTAssertTrue(requests.isEmpty)
+    try await timers.finish(2)
+    try await settle(model)
     XCTAssertNil(model.deadline)
-    try await settle(model)
     XCTAssertEqual(requests, [true])
   }
 

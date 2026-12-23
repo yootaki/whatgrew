@@ -1,3 +1,4 @@
+import SQLite3
 import XCTest
 @testable import WhatGrew
 
@@ -66,5 +67,34 @@ extension ScanCancellationTests {
     XCTAssertNil(try db.latest(before: timestamp))
     XCTAssertNil(try db.value("uv", at: timestamp))
     XCTAssertEqual(try db.value("uv", at: 1), 42)
+  }
+}
+
+extension ScanCancellationTests {
+  func testCancelWhileCommitWaitsForReaderRollsBack() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let url = dir.appendingPathComponent("history")
+    let db = try Measurements(url)
+    try db.save(["uv": 42], at: 1)
+    var reader: OpaquePointer?
+    XCTAssertEqual(sqlite3_open(url.path, &reader), SQLITE_OK)
+    defer { sqlite3_close(reader) }
+    XCTAssertEqual(sqlite3_exec(reader, "BEGIN; SELECT * FROM measurements", nil, nil, nil), SQLITE_OK)
+    let started = expectation(description: "commit")
+    let task = Task.detached {
+      try db.save(["uv": 10], at: 2) { started.fulfill() }
+    }
+    await fulfillment(of: [started], timeout: 1)
+    try await Task.sleep(for: .milliseconds(40))
+    task.cancel()
+    try await Task.sleep(for: .milliseconds(40))
+    XCTAssertEqual(sqlite3_exec(reader, "ROLLBACK", nil, nil, nil), SQLITE_OK)
+    do { try await task.value; XCTFail("Saved a cancelled scan") } catch {}
+    XCTAssertEqual(try db.latest(before: 3), 1)
+    XCTAssertNil(try db.value("uv", at: 2))
+    try db.save(["uv": 7], at: 3)
+    XCTAssertEqual(try db.value("uv", at: 3), 7)
   }
 }

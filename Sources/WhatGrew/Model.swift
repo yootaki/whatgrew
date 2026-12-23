@@ -55,6 +55,7 @@ import UniformTypeIdentifiers
   typealias Scanner = @MainActor (Bool, DirectoryChanges) async throws -> Snapshot
   let scanner: Scanner?
   let now: () -> Date
+  private let wait: (TimeInterval) async -> Void
   let login: LoginItem
   @Published var autoTask: Task<Void, Never>?
   var rescanPending = false
@@ -88,6 +89,7 @@ import UniformTypeIdentifiers
   }
 
   private struct UndoGroup {
+    let id = UUID()
     let until: Date
     let moved: [UndoEntry]
   }
@@ -99,10 +101,13 @@ import UniformTypeIdentifiers
   private let simulators: SimulatorControl
 
   init(home: URL = FileManager.default.homeDirectoryForCurrentUser, simulators: SimulatorControl = .init(),
-       now: @escaping () -> Date = Date.init, scanner: Scanner? = nil, login: LoginItem = .inactive) {
+       now: @escaping () -> Date = Date.init,
+       wait: @escaping (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) },
+       scanner: Scanner? = nil, login: LoginItem = .inactive) {
     self.home = home
     self.simulators = simulators
     self.now = now
+    self.wait = wait
     self.scanner = scanner
     self.login = login
   }
@@ -517,14 +522,15 @@ import UniformTypeIdentifiers
     let elapsed = max(0, (time ?? now()).timeIntervalSince(start))
     undoStack = undoStack.map { UndoGroup(until: $0.until.addingTimeInterval(elapsed), moved: $0.moved) }
     expire()
-    for group in undoStack { scheduleExpiry(group.until) }
+    undoStack.forEach(scheduleExpiry)
   }
 
-  private func scheduleExpiry(_ until: Date) {
-    let delay = max(0, until.timeIntervalSince(now()))
-    Task { [weak self] in
-      try? await Task.sleep(for: .seconds(delay))
-      self?.checkExpiry(through: until)
+  // 途中で時計が戻っても、実時間で待ち終えたまとまりだけを期限切れにする。
+  private func scheduleExpiry(_ group: UndoGroup) {
+    let delay = min(Self.undoInterval, max(0, group.until.timeIntervalSince(now())))
+    Task { [weak self, wait] in
+      await wait(delay)
+      self?.checkExpiry(elapsed: group.id)
     }
   }
 
@@ -533,10 +539,10 @@ import UniformTypeIdentifiers
     resumeUndo()
     pendingIDs.removeAll()
     if !moved.isEmpty {
-      let until = now().addingTimeInterval(Self.undoInterval)
-      undoStack.append(UndoGroup(until: until, moved: moved))
+      let group = UndoGroup(until: now().addingTimeInterval(Self.undoInterval), moved: moved)
+      undoStack.append(group)
       expire()
-      scheduleExpiry(until)
+      scheduleExpiry(group)
       let amount = moved.reduce(Int64(0)) { $0 + $1.bytes }
       let value = capacity(amount)
       show(tr("\(value) をゴミ箱に移動しました", "\(value) moved to Trash"))
@@ -567,19 +573,17 @@ import UniformTypeIdentifiers
     return messages.joined(separator: "\n")
   }
 
-  // 実時間で待ち終えた期限は、途中で時計が戻っていても過ぎたものとして扱う。
-  private func expire(through elapsed: Date = .distantPast) {
+  private func expire(elapsed: UUID? = nil) {
     guard pausedAt == nil else { return }
-    let time = max(now(), elapsed)
-    for group in undoStack where group.until <= time && group.moved.contains(where: { !$0.practice }) {
-      rescanPending = true
-    }
-    undoStack.removeAll { $0.until <= time || $0.moved.isEmpty }
+    let time = now()
+    let over = undoStack.filter { $0.until <= time || $0.id == elapsed }
+    if over.contains(where: { $0.moved.contains { !$0.practice } }) { rescanPending = true }
+    undoStack.removeAll { group in group.moved.isEmpty || over.contains { $0.id == group.id } }
     deadline = undoStack.last?.until
   }
 
-  func checkExpiry(through elapsed: Date = .distantPast) {
-    expire(through: elapsed)
+  func checkExpiry(elapsed: UUID? = nil) {
+    expire(elapsed: elapsed)
     startRescanIfReady()
   }
 
@@ -625,6 +629,7 @@ import UniformTypeIdentifiers
     busy = false
     restoredDeadline = retry.isEmpty ? group.until : nil
     expire()
+    undoStack.forEach(scheduleExpiry)
     guard retry.count < group.moved.count else { return }
     if retry.isEmpty {
       messageText = nil

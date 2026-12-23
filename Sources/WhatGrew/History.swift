@@ -313,7 +313,13 @@ final class Measurements {
       throw Failure.database
     }
     handle = db
-    guard sqlite3_busy_timeout(db, 250) == SQLITE_OK else { throw Failure.database }
+    // 最長250ミリ秒待つ。中断されたら待つのをやめ、保存を取り消す。
+    let waiting = sqlite3_busy_handler(db, { _, tries in
+      guard tries < 25, !Task.isCancelled else { return 0 }
+      usleep(10_000)
+      return 1
+    }, nil)
+    guard waiting == SQLITE_OK else { throw Failure.database }
     try execute(
       """
       CREATE TABLE IF NOT EXISTS measurements(
