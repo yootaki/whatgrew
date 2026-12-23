@@ -20,7 +20,9 @@ if [ "$#" -gt 0 ]; then
   esac
 fi
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp "$bin/WhatGrew" "$app/Contents/MacOS/WhatGrew"
+# 起動中の実行ファイルに上書きすると、macOSが署名の不一致とみなして終了させる。別ファイルを作って置き換える。
+cp "$bin/WhatGrew" "$app/Contents/MacOS/.WhatGrew.new"
+mv -f "$app/Contents/MacOS/.WhatGrew.new" "$app/Contents/MacOS/WhatGrew"
 ditto "$bin/WhatGrew_WhatGrew.bundle" "$app/Contents/Resources/WhatGrew_WhatGrew.bundle"
 icons="$bin/AppIcon.iconset"
 mkdir -p "$icons"
