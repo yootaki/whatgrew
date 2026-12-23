@@ -72,6 +72,11 @@ extension ScanCancellationTests {
 
 extension ScanCancellationTests {
   func testCancelWhileCommitWaitsForReaderRollsBack() async throws {
+    // 中断のあとも読み取りが続く場合と、待っている10ミリ秒の間に終わる場合。
+    for hold in [40, 0] { try await cancelDuringCommit(holdingReaderFor: hold) }
+  }
+
+  private func cancelDuringCommit(holdingReaderFor hold: Int) async throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: dir) }
@@ -89,7 +94,7 @@ extension ScanCancellationTests {
     await fulfillment(of: [started], timeout: 1)
     try await Task.sleep(for: .milliseconds(40))
     task.cancel()
-    try await Task.sleep(for: .milliseconds(40))
+    if hold > 0 { try await Task.sleep(for: .milliseconds(hold)) }
     XCTAssertEqual(sqlite3_exec(reader, "ROLLBACK", nil, nil, nil), SQLITE_OK)
     do { try await task.value; XCTFail("Saved a cancelled scan") } catch {}
     XCTAssertEqual(try db.latest(before: 3), 1)

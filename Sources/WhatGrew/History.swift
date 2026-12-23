@@ -317,7 +317,7 @@ final class Measurements {
     let waiting = sqlite3_busy_handler(db, { _, tries in
       guard tries < 25, !Task.isCancelled else { return 0 }
       usleep(10_000)
-      return 1
+      return Task.isCancelled ? 0 : 1
     }, nil)
     guard waiting == SQLITE_OK else { throw Failure.database }
     try execute(
