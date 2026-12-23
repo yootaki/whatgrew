@@ -220,7 +220,7 @@ final class AgentTests: XCTestCase {
     XCTAssertTrue(FileManager.default.fileExists(atPath: a.url.path))
     XCTAssertFalse(FileManager.default.fileExists(atPath: b.url.path))
     XCTAssertNotNil(model.deadline)
-    model.undo()
+    await model.undo()
     XCTAssertTrue(FileManager.default.fileExists(atPath: b.url.path))
     model.approveReview(review, now: review.approvableAt)
     XCTAssertFalse(model.busy)

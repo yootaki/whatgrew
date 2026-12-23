@@ -133,3 +133,53 @@ extension SafetyTests {
     XCTAssertEqual(npx.part(clean)?.path, "~/.npm/_npx/" + clean)
   }
 }
+
+extension SafetyTests {
+  func testFinalCheckHandlesEscapesNormalizationAndPathBoundaries() throws {
+    let target = URL(fileURLWithPath: "/private/tmp/パスé")
+    let names = ["/tmp/パスé", "/TMP/パスÉ/data", "/private/tmp/パスé/data".decomposedStringWithCanonicalMapping,
+                 #"/tmp/\xe3\x83\x91\xe3\x82\xb9\xc3\xa9/file"#]
+    for name in names {
+      XCTAssertThrowsError(try Ticket.checkOpenPaths(target, data: Data("p1\nn\(name)\n".utf8))) {
+        XCTAssertEqual($0 as? SafetyError, .busy)
+      }
+    }
+    XCTAssertNoThrow(try Ticket.checkOpenPaths(target, data: Data("p1\nn/tmp/パスé2/data\n".utf8)))
+    let literal = URL(fileURLWithPath: #"/tmp/\x41"#)
+    XCTAssertThrowsError(try Ticket.checkOpenPaths(literal, data: Data("p1\nn/tmp/\\\\x41\n".utf8))) {
+      XCTAssertEqual($0 as? SafetyError, .busy)
+    }
+    for output in ["", "p1\n", "invalid\n"] {
+      XCTAssertThrowsError(try Ticket.checkOpenPaths(target, data: Data(output.utf8)))
+    }
+  }
+
+  func testFinalCheckRejectsPartialOutputAndTimeout() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let tool = root.appendingPathComponent("fake")
+    for script in ["exit 0", "printf 'p1\\nn/other\\n'; exit 1", "exec /bin/sleep 2"] {
+      try "#!/bin/sh\n\(script)\n".write(to: tool, atomically: true, encoding: .utf8)
+      try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
+      XCTAssertThrowsError(try Ticket.finalCheck(root, tool: tool, limit: 0.1))
+    }
+  }
+}
+
+extension SafetyTests {
+  func testCombiningMarkCannotHideOpenFileOrProtectedName() throws {
+    let target = URL(fileURLWithPath: "/private/tmp/パス")
+    for mark in ["\u{3099}", "\u{0301}"] {
+      let data = Data("p1\nn/tmp/パス/\(mark)open\n".utf8)
+      XCTAssertThrowsError(try Ticket.checkOpenPaths(target, data: data)) {
+        XCTAssertEqual($0 as? SafetyError, .busy)
+      }
+      XCTAssertTrue(Ticket.isProtected(target.appendingPathComponent(".env." + mark + "local")))
+      let rule = Rule(id: "custom", name: "Custom", path: "~/.cache/uv/" + mark + "data",
+                      reason: "a", impact: "b", command: "", risk: .red)
+      let uv = try XCTUnwrap(Rule.load().first { $0.id == "uv" })
+      XCTAssertThrowsError(try Rule.validate([uv, rule]))
+    }
+  }
+}

@@ -4,7 +4,7 @@ func gb(_ bytes: Int64) -> String {
   String(format: "%.1f GB", Double(bytes) / 1e9)
 }
 func growth(_ delta: Int64?) -> String {
-  guard let delta else { return tr("計測中", "Scanning") }
+  guard let delta else { return tr("次回から表示", "From next scan") }
   if delta != 0 && delta.magnitude < 50_000_000 {
     let size = delta.magnitude < 1000 ? "\(delta.magnitude) B" : capacity(abs(delta))
     return (delta > 0 ? "+" : "−") + size
@@ -19,10 +19,10 @@ struct Row: Identifiable {
   var practice: Bool { sample == nil }
   var movable: Bool { ticket != nil && risk == .green }
   var id: String { sample?.id ?? "practice" }
-  var name: String { sample?.rule.localized.name ?? tr("練習用キャッシュ（4 MB）", "Practice cache (4 MB)") }
+  var name: String { sample?.rule.localized.name ?? tr("練習用キャッシュ", "Practice cache") }
   var reason: String { sample?.rule.localized.reason ?? "" }
   var impact: String { sample?.rule.localized.impact ?? "" }
-  var localOnly: Bool { id == "npx" || id.hasPrefix("npx/") || id.hasPrefix("gradle-") }
+  var localOnly: Bool { id == "npx" || id.startsPath("npx/") || id.hasPrefix("gradle-") }
   var blocked: Bool { sample?.rule.risk == .green && ticket == nil }
   var risk: Risk { blocked ? .yellow : (sample?.rule.risk ?? .green) }
   var statusText: String {
@@ -115,7 +115,7 @@ enum Report {
         ])
     }
     draw(tr("WhatGrew　容量レシート", "WhatGrew Storage Receipt"), 300, 26)
-    for (index, pair) in [(tr("今週の増分", "7-day change"), growth(delta)), (tr("整理対象", "Cleanup total"), gb(total)), (tr("再生成できる項目", "Rebuildable items"), gb(green))]
+    for (index, pair) in [(tr("今週の増分", "7-day change"), delta == nil ? "—" : growth(delta)), (tr("整理対象", "Cleanup total"), gb(total)), (tr("再生成できる項目", "Rebuildable items"), gb(green))]
       .enumerated()
     {
       let y = CGFloat(205 - index * 72)

@@ -12,7 +12,10 @@ enum MenuMode {
     }
 
     // 元に戻すボタンの位置に別の移動ボタンがすぐ現れるのを避ける。
-    mutating func update(previous: Date?, deadline: Date?, restored: Bool, now: Date = Date()) {
+    mutating func update(previous: Date?, deadline: Date?, restored: Bool, hasTargets: Bool = false, now: Date = Date()) {
+        if self == .choosing && hasTargets {
+            if deadline != nil || (!restored && (previous ?? .distantFuture) <= now) { return }
+        }
         self = .summary
         guard let previous, deadline == nil else { return }
         if restored { self = .restored }
@@ -31,8 +34,9 @@ struct Popover: View {
         Daylight.resolve(setting, hour: Calendar.current.component(.hour, from: now))
     }
     private var scheme: ColorScheme { theme.scheme }
-    @State private var showingInfo = false
+    @State var showingInfo = false
     @State var mode: MenuMode = .summary
+    @State var selectionExpired = false
 
     static func ranked(_ rows: [Row], byGrowth: Bool) -> (rows: [Row], byGrowth: Bool) {
         let measured = rows.filter { !$0.practice }
@@ -63,7 +67,12 @@ struct Popover: View {
                     LanguagePicker(selection: $language)
                         .pickerStyle(.segmented).labelsHidden().padding(.bottom, 6)
                     Text(lastReading).fontWeight(.semibold)
-                    if model.skippedCount > 0 { Text(model.skippedNotice) }
+                    if model.skippedCount > 0 {
+                        ViewThatFits(in: .vertical) {
+                            Text(model.skippedNotice).fixedSize(horizontal: false, vertical: true)
+                            ScrollView { Text(model.skippedNotice).frame(maxWidth: .infinity, alignment: .leading) }
+                        }.frame(maxHeight: 100)
+                    }
                     Text(tr("左は全体の増減、右は要確認を含む整理候補の合計です。増減は直近7日以内の計測を比較します。保護中の項目も含みます。", "Left: total change over up to 7 days, including protected items. Right: space to review."))
                     Text(tr("グラフは各回に共通する整理対象の容量です。緑は再生成できる項目、オレンジは確認が必要な項目です。", "The chart tracks items shared across scans, excluding protected items. Green items can be rebuilt. Check orange items first."))
                 }
@@ -84,6 +93,10 @@ struct Popover: View {
                     ranking()
                 }
             }
+            if model.historyUnavailable {
+                Text(model.historyNotice).font(.callout).fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
             if !model.notice.isEmpty && model.notice != model.skippedNotice && !model.notice.hasSuffix(tr("をゴミ箱に移動しました", " moved to Trash")) {
                 Text(model.notice).font(.callout)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -92,7 +105,7 @@ struct Popover: View {
             if model.busy {
                 HStack {
                     ProgressView().controlSize(.small)
-                    Text(model.pendingIDs.isEmpty ? tr("計測中…", "Scanning…") : tr("処理中…", "Working…"))
+                    Text(model.changingFiles ? tr("処理中…", "Working…") : tr("計測中…", "Scanning…"))
                 }.frame(height: 35)
             }
             if let deadline = model.deadline {
@@ -109,12 +122,22 @@ struct Popover: View {
         .onReceive(Timer.publish(every: 30, on: .main, in: .common).autoconnect()) { now = $0 }
         .fixedSize(horizontal: false, vertical: true)
         .onChange(of: model.deadline) { previous, deadline in
-            mode.update(previous: previous, deadline: deadline, restored: previous == model.restoredDeadline)
+            mode.update(previous: previous, deadline: deadline, restored: previous == model.restoredDeadline,
+                        hasTargets: !model.menuTargets.isEmpty && model.step == 0)
+            selectionExpired = mode == .choosing && deadline == nil
+        }
+        .task(id: selectionExpired) {
+            guard selectionExpired else { return }
+            try? await Task.sleep(for: .seconds(1))
+            if !Task.isCancelled { selectionExpired = false }
         }
         .task(id: mode) {
             guard mode.confirmation != nil else { return }
             try? await Task.sleep(for: .seconds(1))
             if !Task.isCancelled { mode = .summary }
+        }
+        .onChange(of: targets.isEmpty) { _, empty in
+            if empty && mode == .choosing { mode = .summary }
         }
         .onChange(of: model.step) { _, _ in mode = .summary }
         .onChange(of: model.agentReview?.id) { _, id in
@@ -230,7 +253,7 @@ struct Popover: View {
             } ?? 0
             VStack(spacing: 14) {
                 HStack(alignment: .lastTextBaseline, spacing: 8) {
-                    Measure(label: tr("7日間", "7 days"), value: growth(model.delta), size: 29, alignment: .leading)
+                    Measure(label: tr("7日間", "7 days"), value: model.growthText, size: 29, alignment: .leading)
                         .foregroundStyle(theme.colors.ink, Color.primary)
                     Spacer(minLength: 0)
                     Label(capacity(model.total + adjustment), systemImage: "internaldrive")
@@ -240,7 +263,7 @@ struct Popover: View {
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel(tr("整理対象合計 ", "Space to review: ") + capacity(model.total))
                 }
-                GrowthChart(points: model.trend, ink: theme.colors.ink)
+                if !model.historyUnavailable && !model.scanFailed { GrowthChart(points: model.trend, ink: theme.colors.ink) }
                 CapacityBar(model: model, adjustment: adjustment, highlighted: .constant(nil), compact: true)
             }
         }
@@ -271,7 +294,7 @@ struct Popover: View {
                 .accessibilityElement(children: .combine)
             }
             if top.isEmpty {
-                Text(model.busy ? tr("計測中…", "Scanning…") : tr("表示できる項目はありません", "No items"))
+                Text(model.scanning ? tr("計測中…", "Scanning…") : tr("表示できる項目はありません", "No items"))
                     .foregroundStyle(.secondary).frame(height: 25)
             }
         }
@@ -281,7 +304,7 @@ struct Popover: View {
         VStack(spacing: 8) {
             HStack {
                 Text(realLesson ? tr("練習する実ファイルを1件選択", "Choose one real file to practice") : tr("再生成OK・個別にゴミ箱へ", "Rebuildable · Move individually"))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.secondary)
                 Spacer()
                 if realLesson {
                     Button(tr("スキップ", "Skip"), action: model.skip).disabled(model.busy)
@@ -315,7 +338,7 @@ struct Popover: View {
     }
 
     @ViewBuilder private func actions(_ targets: [Row], realLesson: Bool) -> some View {
-        if let confirmation = mode.confirmation {
+        if let confirmation = (selectionExpired && mode == .choosing ? MenuMode.expired : mode).confirmation {
             Text(confirmation).foregroundStyle(.secondary).frame(height: 35)
         } else if model.needsPracticeRestart {
             Button(tr("もう一度練習", "Practice again"), action: model.tutorial).buttonStyle(ActionStyle())
@@ -326,7 +349,7 @@ struct Popover: View {
                 .foregroundStyle(.secondary).frame(height: 35)
         } else if !realLesson && mode == .summary {
             let total = targets.reduce(0) { $0 + $1.bytes }
-            let label = targets[0].practice ? tr("練習用をゴミ箱へ", "Trash practice file") : tr("再生成可 \(targets.count)件をゴミ箱へ", "Trash \(targets.count) cache\(targets.count == 1 ? "" : "s")")
+            let label = targets[0].practice ? tr("練習用をゴミ箱へ", "Trash practice file") : tr("再生成OK \(targets.count)件をゴミ箱へ", "Trash \(targets.count) cache\(targets.count == 1 ? "" : "s")")
             HStack(spacing: 8) {
                 if model.step == 0 {
                     Button { mode = .choosing } label: {
@@ -357,7 +380,7 @@ struct Popover: View {
                 Text(tr("直前の移動 \(capacity(model.undoBytes))", "Moved \(capacity(model.undoBytes))"))
                     .font(.callout.weight(.medium)).monospacedDigit()
                 Spacer(minLength: 3)
-                Button(tr("元に戻す ⌘Z", "Undo ⌘Z"), action: model.undo)
+                Button(tr("元に戻す ⌘Z", "Undo ⌘Z")) { Task { await model.undo() } }
                     .keyboardShortcut("z").buttonStyle(ActionStyle(compact: true)).disabled(model.busy)
             }
             TimelineView(.periodic(from: .now, by: 0.1)) { clock in

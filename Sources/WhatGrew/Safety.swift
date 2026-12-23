@@ -1,6 +1,23 @@
 import Darwin
 import Foundation
 
+// 区切りの直後に結合文字があっても、スラッシュやドットを独立したバイトとして扱う。
+extension String {
+  func startsPath(_ prefix: String) -> Bool {
+    utf8.starts(with: prefix.utf8)
+  }
+
+  func endsPath(_ suffix: String) -> Bool {
+    utf8.suffix(suffix.utf8.count).elementsEqual(suffix.utf8)
+  }
+
+  var containsSlash: Bool { utf8.contains(UInt8(ascii: "/")) }
+
+  var pathParts: [String] {
+    utf8.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false).map { String(decoding: $0, as: UTF8.self) }
+  }
+}
+
 enum Risk: String, Codable { case green, yellow, red }
 enum SafetyError: Error { case busy, invalidRule, unsafe, missingReceipt }
 
@@ -9,8 +26,11 @@ struct Rule: Codable, Identifiable {
   let risk: Risk
 
   var url: URL {
-    FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
-      String(path.dropFirst(2)))
+    url(in: FileManager.default.homeDirectoryForCurrentUser)
+  }
+
+  func url(in home: URL) -> URL {
+    home.appendingPathComponent(String(decoding: path.utf8.dropFirst(2), as: UTF8.self))
   }
 
   // ルールの誤編集で移動権限が増えないよう、許可する組だけを独立して固定。
@@ -44,7 +64,7 @@ struct Rule: Codable, Identifiable {
 
   var splitLength: Int? {
     if id == "npx" { return 16 }
-    return id.hasPrefix("gradle-") && !id.contains("/") ? 32 : nil
+    return id.hasPrefix("gradle-") && !id.containsSlash ? 32 : nil
   }
 
   static func validKey(_ key: String, length: Int) -> Bool {
@@ -59,9 +79,10 @@ struct Rule: Codable, Identifiable {
   }
 
   private var authorized: Bool {
-    if let slash = id.firstIndex(of: "/") {
-      let base = String(id[..<slash])
-      let key = String(id[id.index(after: slash)...])
+    if id.containsSlash {
+      let parts = id.pathParts
+      guard parts.count == 2 else { return false }
+      let base = parts[0], key = parts[1]
       if base == "npx", Self.validKey(key, length: 16) { return path == "~/.npm/_npx/" + key }
       guard base.hasPrefix("gradle-"), Self.validKey(key, length: 32),
         let rule = Self.gradle(String(base.dropFirst(7))) else { return false }
@@ -92,9 +113,9 @@ struct Rule: Codable, Identifiable {
   var localized: Rule {
     guard !usesJapanese else { return self }
     let text: (String, String, String)
-    if id.hasPrefix("gradle-") || id.hasPrefix("npx/") {
-      return Rule(id: id, name: name, path: path, reason: id.hasPrefix("npx/") ? "Packages downloaded by npx." : "Libraries transformed during builds.",
-        impact: id.hasPrefix("npx/") ? "The next run may download packages again." : "The next build will regenerate them.", command: "", risk: risk)
+    if id.hasPrefix("gradle-") || id.startsPath("npx/") {
+      return Rule(id: id, name: name, path: path, reason: id.startsPath("npx/") ? "Packages downloaded by npx." : "Libraries transformed during builds.",
+        impact: id.startsPath("npx/") ? "The next run may download packages again." : "The next build will regenerate them.", command: "", risk: risk)
     }
     switch id {
     case "npx": text = ("npx cache", "Packages downloaded by npx.", "The next run may download them again.")
@@ -122,7 +143,7 @@ struct Rule: Codable, Identifiable {
   static func validate(_ rules: [Rule]) throws {
     var ids = Set<String>()
     for rule in rules {
-      let parts = rule.path.components(separatedBy: "/")
+      let parts = rule.path.pathParts
       guard ids.insert(rule.id).inserted, parts.first == "~", parts.count > 1,
         parts.allSatisfy({ !["", ".", ".."].contains($0) }),
         [rule.id, rule.name, rule.reason, rule.impact].allSatisfy({ !$0.isEmpty }),
@@ -132,9 +153,9 @@ struct Rule: Codable, Identifiable {
       else { throw SafetyError.invalidRule }
       if rule.risk == .green {
         for other in rules where other.id != rule.id {
-          let lhs = rule.path.lowercased() + "/"
-          let rhs = other.path.lowercased() + "/"
-          guard !lhs.hasPrefix(rhs), !rhs.hasPrefix(lhs) else { throw SafetyError.invalidRule }
+          let lhs = rule.path.lowercased().precomposedStringWithCanonicalMapping + "/"
+          let rhs = other.path.lowercased().precomposedStringWithCanonicalMapping + "/"
+          guard !lhs.startsPath(rhs), !rhs.startsPath(lhs) else { throw SafetyError.invalidRule }
         }
       }
     }
@@ -188,20 +209,66 @@ struct Ticket: Equatable {
     else { throw SafetyError.unsafe }
   }
 
-  static func checkIdle(_ url: URL) throws {
+  static func checkIdle(_ url: URL, tool: URL = URL(fileURLWithPath: "/usr/sbin/lsof"), limit: TimeInterval = 60) throws {
     let task = Process()
-    task.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
+    task.executableURL = tool
     task.arguments = ["-nP", "-Fp", "+D", url.path]
-    let diagnostics = Pipe()
-    task.standardOutput = diagnostics
-    task.standardError = diagnostics
-    try task.run()
-    let output = diagnostics.fileHandleForReading.readDataToEndOfFile()
-    task.waitUntilExit()
-    if output.first == Character("p").asciiValue || task.terminationStatus == 0 { throw SafetyError.busy }
-    guard task.terminationReason == .exit, task.terminationStatus == 1, output.isEmpty else {
-      throw SafetyError.unsafe
+    let result = try Command.run(task, limit: limit, output: .combined)
+    if result.data.first == Character("p").asciiValue || result.status == 0 { throw SafetyError.busy }
+    guard result.status == 1, result.data.isEmpty else { throw Command.Failure.unavailable }
+  }
+
+  static func finalCheck(_ url: URL, tool: URL = URL(fileURLWithPath: "/usr/sbin/lsof"),
+                         limit: TimeInterval = 5) throws {
+    let task = Process()
+    task.executableURL = tool
+    task.arguments = ["-nP", "-Fpn"]
+    let result = try Command.run(task, limit: limit)
+    guard result.status == 0 else { throw Command.Failure.unavailable }
+    try checkOpenPaths(url, data: result.data)
+  }
+
+  static func checkOpenPaths(_ url: URL, data: Data) throws {
+    // 標準のAPFSは大文字小文字を区別しないため、表記が違っても同じ場所とみなす。
+    func canonical(_ path: String) -> String {
+      let normalized = path.lowercased().precomposedStringWithCanonicalMapping
+      return normalized.startsPath("/private/") ? String(normalized.dropFirst(8)) : normalized
     }
+    let target = canonical(url.path)
+    let prefix = target + "/"
+    var foundPath = false
+    guard data.first == UInt8(ascii: "p"), target.rangeOfCharacter(from: .controlCharacters) == nil
+    else { throw Command.Failure.unavailable }
+    for line in String(decoding: data, as: UTF8.self).components(separatedBy: "\n") where line.startsPath("n/") {
+      foundPath = true
+      let path = canonical(unescape(String(line.dropFirst())))
+      if path == target || path.startsPath(prefix) { throw SafetyError.busy }
+    }
+    guard foundPath else { throw Command.Failure.unavailable }
+  }
+
+  // lsof はロケールにより UTF-8 の各バイトを \xHH で出力し、実際の \ は二重にする。
+  private static func unescape(_ path: String) -> String {
+    let slash = UInt8(ascii: "\\")
+    guard path.utf8.contains(slash) else { return path }
+    var bytes = path.utf8[...]
+    var result = [UInt8]()
+    while let byte = bytes.popFirst() {
+      guard byte == slash, let code = bytes.popFirst() else { result.append(byte); continue }
+      if code == UInt8(ascii: "x"), bytes.count >= 2,
+        let value = UInt8(String(decoding: bytes.prefix(2), as: UTF8.self), radix: 16) {
+        result.append(value)
+        bytes = bytes.dropFirst(2)
+      } else {
+        switch code {
+        case UInt8(ascii: "n"): result.append(UInt8(ascii: "\n"))
+        case UInt8(ascii: "r"): result.append(UInt8(ascii: "\r"))
+        case UInt8(ascii: "t"): result.append(UInt8(ascii: "\t"))
+        default: result.append(code)
+        }
+      }
+    }
+    return String(decoding: result, as: UTF8.self)
   }
 
   private static let protectedNames: Set<String> = [
@@ -211,7 +278,7 @@ struct Ticket: Equatable {
 
   static func isProtected(_ child: URL) -> Bool {
     let name = child.lastPathComponent.lowercased()
-    return protectedNames.contains(name) || name == ".env" || name.hasPrefix(".env.") || name.hasSuffix(".pem")
+    return protectedNames.contains(name) || name == ".env" || name.startsPath(".env.") || name.endsPath(".pem")
   }
 
   static func inspectContents(_ url: URL) throws {
@@ -246,27 +313,32 @@ struct Ticket: Equatable {
     } catch { return nil }
   }
 
-  func trash(ifUnchangedSince stamp: Date? = nil, changes: DirectoryChanges = .init()) throws -> Receipt {
+  func trash(ifUnchangedSince stamp: Date? = nil, changes: DirectoryChanges = .init(),
+             afterIdle: () throws -> Void = {}) throws -> Receipt {
     try verify()
     if identity.type == S_IFDIR {
+      // 計測後の再検査は lsof の後にまとめ、大きなキャッシュも移動時の走査は1回にする。
+      try Self.checkIdle(url)
+      try afterIdle()
+      try verify()
       if requireOldBuild {
         guard let result = try DiskUsage.inspect(url, changes: changes, cutoff: Date().addingTimeInterval(-Discovery.day)),
           !result.recent, !result.protected else { throw SafetyError.unsafe }
       } else {
         try Self.inspectContents(url)
       }
-      try Self.checkIdle(url)
+      try Self.finalCheck(url)
     }
     return try move(stamp: stamp)
   }
 
   #if DEBUG
-  static func captureDerivedData(in home: URL) throws -> Ticket {
+  static func captureCache(_ rule: Rule, in home: URL) throws -> Ticket {
+    try Rule.validate([rule])
     let temp = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent(".build")
     guard home.deletingLastPathComponent().path == temp.path,
-      home.lastPathComponent.hasPrefix("whatgrew-test-") else { throw SafetyError.unsafe }
-    return try Ticket(url: home.appendingPathComponent("Library/Developer/Xcode/DerivedData"),
-                      directory: true, requireOldBuild: true)
+      rule.risk == .green, home.lastPathComponent.startsPath("whatgrew-test-") else { throw SafetyError.unsafe }
+    return try Ticket(url: rule.url(in: home), directory: true, requireOldBuild: rule.id == "xcode")
   }
   #endif
 
@@ -277,6 +349,7 @@ struct Ticket: Equatable {
     guard ticket.identity == item.identity, ticket.parent == item.parent else { throw SafetyError.unsafe }
     try Discovery.revalidate(item, home: home, changes: changes)
     return try changes.tracking(item, restoring: false) {
+      try finalCheck(item.url)
       guard let node = try DiskUsage.node(item.url), FileStamp(node.st_mtimespec) == item.modified
       else { throw SafetyError.unsafe }
       return try ticket.move(stamp: nil)

@@ -39,17 +39,19 @@ To make a DMG for local testing, see [Install and distribute](docs/distribution.
 | **Review** | Ollama models, Codex worktrees | Read why it grew and what you would lose |
 | **Protected** | SSH keys, Claude settings and credentials | Nothing. These have no remove button |
 
-The first launch lets you practice with a 4 MB file. After that, rebuildable items go to the Trash without a confirmation, so finish any work in the related tool first. Press **Undo** or <kbd>⌘</kbd> <kbd>Z</kbd> within 15 seconds to put them back. Free space increases after you empty the Trash.
+The first launch lets you practice with a sample file. After that, rebuildable items go to the Trash without a confirmation, so finish any work in the related tool first. Press **Undo** or <kbd>⌘</kbd> <kbd>Z</kbd> within 15 seconds to put them back. Free space increases after you empty the Trash. In the menu, **Select items** keeps the remaining items visible even after the 15-second Undo period ends.
 
 ### Developer files
 
-Open **Developer files** at the top of the list to clean up leftovers from older projects.
+Open **Developer files** at the top of the list to clean up leftovers from older projects. Choose **Rescan** to update the list after the current scan or Undo period ends.
+
+To search more projects, choose **Folders… → Add…** and select a folder directly inside your home folder. WhatGrew checks each project inside it for `.claude/worktrees`. Symbolic links and folders with names starting with a dot are excluded. Adding or removing a search folder triggers a scan. **Remove** leaves the folder and its files in place.
 
 <p align="center"><img src="docs/developer-files.png" width="560" alt="Developer files sheet with old build outputs and a simulator"></p>
 
 | Item | When it appears | How it is removed |
 | --- | --- | --- |
-| Build outputs in Git worktrees: `build`, `.dart_tool`, `ios/Pods`, `android/.gradle` | Ignored by Git, no tracked files, and no source or output changed in the past 24 hours | To the Trash, one by one or together. Undo for 15 seconds |
+| Build outputs in Git worktrees: `build`, `.dart_tool`, `ios/Pods`, `android/.gradle` | Ignored by Git, no files that Git tracks or your ignore rules keep, and no source (submodules included) or output changed in the past 24 hours | To the Trash, one by one or together. Undo for 15 seconds |
 | Xcode `Build` folders in DerivedData | Nothing changed in the past 24 hours | Same as above |
 | Xcode simulators | Shut down and last used at least 24 hours ago | Deleted one at a time after a confirmation. **Its apps and data are deleted too, and this cannot be undone** |
 
@@ -60,7 +62,7 @@ WhatGrew checks every condition again just before it removes anything. If someth
 | Key | Action |
 | --- | --- |
 | <kbd>↑</kbd> <kbd>↓</kbd> | Select an item |
-| <kbd>Return</kbd> | Move a rebuildable item to the Trash, or expand one to review |
+| <kbd>Return</kbd> | With focus in the list, move the selected rebuildable item to the Trash or expand its details for review |
 | <kbd>⌘</kbd> <kbd>Z</kbd> | Undo the last move |
 | <kbd>⌘</kbd> <kbd>R</kbd> | Scan again |
 | <kbd>⌘</kbd> <kbd>C</kbd> | Copy a log with paths hidden |
@@ -92,12 +94,14 @@ Neither command can scan or move files. Status values and expiry rules are in th
 <details>
 <summary><strong>How it measures and protects files</strong></summary>
 
-- The 7-day change compares the latest scan with the oldest comparable one in the past 168 hours. WhatGrew scans at launch, every 24 hours, and when you ask.
+- The 7-day change compares the latest scan with the oldest comparable one in the past 168 hours. WhatGrew scans at launch, every 24 hours, and when you ask. The chart includes caches that dropped to zero after cleanup.
+- If WhatGrew can’t read or save history, it still shows current sizes and developer files. A notice replaces the changes and chart until the next scan. WhatGrew never deletes the history file automatically.
+- Unreadable locations in the developer file search count as skipped. If Git fails or times out while checking build outputs, WhatGrew counts the worktree once. Items whose usage can’t be checked also count, but items in use don’t. Tracked outputs and outputs Git doesn’t ignore don’t count as skipped. Open ⓘ in the menu or hover over the skipped count to see which items were skipped and why. You can quit during a scan. WhatGrew waits while moving or restoring files, deleting a simulator, or offering Undo.
 - Sizes count allocated blocks, and hard links within one item count once. APFS clones can make the space you get back smaller than shown.
-- Before a move, WhatGrew checks the folder’s identity (device and inode), protected names such as `.env` and `.git`, and open files with `lsof`. A file opened in the instant after that check may be missed.
+- WhatGrew checks folder identity (device and inode), open files and protected names such as `.env` and `.git`. Just before moving a folder, it checks open paths again with `lsof`. The folder stays in place if a check fails or times out (30 seconds per Git command, 60 seconds for the initial `lsof` check and 5 seconds for the final check). A file opened after the final check may be missed.
 - If a protected file is mixed into the npx or Gradle cache, WhatGrew offers the clean subfolders of 50 MB or more, up to 12 per cache.
 - Developer files may already be counted in another item, so they are not added to the total.
-- Worktrees are searched in `~/worktrees`, `~/.codex/worktrees`, `~/.t3/worktrees` and the `.claude/worktrees` folder of projects in `~/development` and `~/dev`. To add other folders in your home folder, run `defaults write org.omoiapp.Omoi projectFolders -array work src` and scan again. Items in `~/.claude/worktrees` are shown for review only.
+- Worktrees are searched in `~/worktrees`, `~/.codex/worktrees`, `~/.t3/worktrees` and the `.claude/worktrees` folder of projects in `~/development` and `~/dev`. Use **Developer files → Folders…** to add search folders. Items in `~/.claude/worktrees` are shown for review only.
 - After you move some files and restart WhatGrew, other leftovers in the same folder may stay off the list for up to 24 hours because the folder itself has just changed. Xcode DerivedData as a whole may also be unavailable for bulk cleanup during that time.
 
 </details>

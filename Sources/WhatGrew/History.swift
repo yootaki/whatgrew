@@ -10,13 +10,41 @@ struct Sample: Identifiable {
   let ticket: Ticket?
 }
 
+enum ScanSkip {
+  enum Reason {
+    case link, unreadable, outdated, git, usage
+
+    var description: String {
+      switch self {
+      case .link: tr("シンボリックリンクのため対象外", "Excluded symbolic link")
+      case .unreadable: tr("読み取れません。アクセス権を確認してください", "Couldn’t read. Check permissions")
+      case .git: tr("Gitの状態を確認できません", "Couldn’t check Git status")
+      case .usage: tr("使用状況を確認できません", "Couldn’t check whether it’s in use")
+      case .outdated: tr("前回の計測値を使えません。再スキャンしてください", "Previous size unavailable. Scan again")
+      }
+    }
+  }
+
+  case rule(Rule, Reason)
+  case folder(String, Reason)
+
+  var description: String {
+    switch self {
+    case .rule(let rule, let reason): "\(rule.localized.name) · \(reason.description)"
+    case .folder(let name, let reason): "\(name) · \(reason.description)"
+    }
+  }
+}
+
 struct Snapshot {
   let date: Date
   let rows: [Sample]
-  let skipped: Int
+  var skipped: Int
   let totalDelta: Int64?
   var trend: [TrendPoint] = []
   var development: [DevelopmentItem] = []
+  var historyUnavailable = false
+  var skippedItems: [ScanSkip] = []
 }
 
 actor History {
@@ -34,8 +62,14 @@ actor History {
     return current
   }
 
-  func scan(force: Bool, changes: DirectoryChanges = .init()) async throws -> Snapshot {
-    let support = try FileManager.default.url(
+  // リンク先が消えていると resolvingSymlinksInPath だけでは区別できない。
+  private func isLink(_ url: URL) -> Bool {
+    if let info = try? DiskUsage.node(url), info.st_mode & S_IFMT == S_IFLNK { return true }
+    return url.resolvingSymlinksInPath().path != url.path
+  }
+
+  private func open(_ support: URL?) throws -> Measurements {
+    let support = try support ?? FileManager.default.url(
       for: .applicationSupportDirectory, in: .userDomainMask,
       appropriateFor: nil, create: true
     )
@@ -43,77 +77,119 @@ actor History {
     try FileManager.default.createDirectory(
       at: folder, withIntermediateDirectories: true,
       attributes: [.posixPermissions: 0o700])
-    let db = try Measurements(folder.appendingPathComponent(Self.databaseName))
-    let now = Date().timeIntervalSince1970
-    let cached = force ? nil : try db.latest(before: now)
-    let time = cached ?? now
-    var rows: [Sample] = []
-    var skipped = 0
-    var readings: [String: Int64] = [:]
-    var rules = try Rule.load()
-    do {
-      let root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gradle/caches")
-      rules += try Rule.gradleRules(in: root)
-    } catch { skipped += 1 }
-    try Rule.validate(rules)
-    try collect(rules, db: db, time: time, cached: cached, changes: changes,
-                rows: &rows, readings: &readings, skipped: &skipped)
-    if cached == nil { try db.save(readings, at: now) }
-    return Snapshot(
-      date: Date(timeIntervalSince1970: time), rows: rows, skipped: skipped,
-      totalDelta: try db.totalDelta(rules.map(\.id), at: time),
-      trend: (try? db.trend(rows.filter { $0.rule.risk != .red && !$0.id.contains("/") }.map(\.id), at: time)) ?? [],
-      development: try Discovery.scan(changes: changes))
+    return try Measurements(folder.appendingPathComponent(Self.databaseName))
   }
 
-  private func collect(_ rules: [Rule], db: Measurements, time: Double, cached: Double?,
+  func scan(force: Bool, changes: DirectoryChanges = .init(),
+            home: URL = FileManager.default.homeDirectoryForCurrentUser, support: URL? = nil) async throws -> Snapshot {
+    let now = Date().timeIntervalSince1970
+    var skipped = [ScanSkip]()
+    var rules = try Rule.load()
+    let root = home.appendingPathComponent(".gradle/caches")
+    do {
+      rules += try Rule.gradleRules(in: root)
+    } catch {
+      skipped.append(.folder("Gradle", isLink(root) ? .link : .unreadable))
+    }
+    try Rule.validate(rules)
+    let db = try? open(support)
+    var result: Snapshot
+    do {
+      let cached = force ? nil : try db?.latest(before: now)
+      result = try snapshot(rules, home: home, db: db, time: cached ?? now, cached: cached,
+                            changes: changes, skipped: skipped)
+    } catch {
+      // 履歴を途中までしか読めなかった場合、古い値と実測値は混ぜない。
+      try Task.checkCancellation()
+      result = try snapshot(rules, home: home, db: nil, time: now, cached: nil,
+                            changes: changes, skipped: skipped)
+    }
+    result.development = try Discovery.scan(home: home, changes: changes, skipped: &result.skippedItems)
+    result.skipped = result.skippedItems.count
+    return result
+  }
+
+  private func snapshot(_ rules: [Rule], home: URL, db: Measurements?, time: Double, cached: Double?,
+                        changes: DirectoryChanges, skipped: [ScanSkip]) throws -> Snapshot {
+    var rows: [Sample] = []
+    var readings: [String: Int64] = [:]
+    var skipped = skipped
+    try collect(rules, home: home, db: db, time: time, cached: cached, changes: changes,
+                rows: &rows, readings: &readings, skipped: &skipped)
+    let date = Date(timeIntervalSince1970: time)
+    if let db {
+      do {
+        if cached == nil { try db.save(readings, at: time) }
+        let keys = rules.filter { $0.risk != .red && !$0.id.containsSlash && readings[$0.id] != nil }.map(\.id)
+        let compared = try rows.map { row -> Sample in
+          guard let bytes = readings[row.id] else { return row }
+          return Sample(rule: row.rule, bytes: row.bytes, delta: try db.delta(row.id, bytes: bytes, at: time),
+                        ticket: row.ticket)
+        }
+        return Snapshot(date: date, rows: compared, skipped: skipped.count,
+          totalDelta: try db.totalDelta(rules.map(\.id), at: time), trend: try db.trend(keys, at: time),
+          skippedItems: skipped)
+      } catch {
+        if cached != nil { throw error }
+      }
+    }
+    // 保存や比較に失敗しても完了した走査をやり直さず、実測値だけを表示する。
+    return Snapshot(date: date, rows: rows, skipped: skipped.count, totalDelta: nil,
+                    historyUnavailable: true, skippedItems: skipped)
+  }
+
+  private func collect(_ rules: [Rule], home: URL, db: Measurements?, time: Double, cached: Double?,
                        changes: DirectoryChanges, rows: inout [Sample],
-                       readings: inout [String: Int64], skipped: inout Int) throws {
+                       readings: inout [String: Int64], skipped: inout [ScanSkip]) throws {
     for rule in rules {
       try Task.checkCancellation()
-      guard rule.url.resolvingSymlinksInPath().path == rule.url.path else {
-        skipped += 1
+      let url = rule.url(in: home)
+      guard !isLink(url) else {
+        skipped.append(.rule(rule, .link))
         continue
       }
-      var ticket = rule.risk == .green ? try? Ticket.capture(rule) : nil
+      var ticket = rule.risk == .green && url.path == rule.url.path ? try? Ticket.capture(rule) : nil
       let bytes: Int64
-      if let cached {
+      if let cached, let db {
         guard let value = try db.value(rule.id, at: cached) else {
-          skipped += 1
+          skipped.append(.rule(rule, .outdated))
           continue
         }
-        guard let node = try? DiskUsage.node(rule.url) else { continue }
+        readings[rule.id] = value
+        let current: stat?
+        do { current = try DiskUsage.node(url) }
+        catch { skipped.append(.rule(rule, .unreadable)); continue }
+        guard let node = current else { continue }
         // 同じ場所に作り直されたキャッシュには古い計測値を使わない。
         guard try db.value("inode/" + rule.id, at: cached) == Int64(bitPattern: node.st_ino),
           try db.value("device/" + rule.id, at: cached) == Int64(node.st_dev)
         else {
-          skipped += 1
+          skipped.append(.rule(rule, .outdated))
           continue
         }
         if try db.value("blocked/" + rule.id, at: cached) != 0 { ticket = nil }
         bytes = value
       } else {
         do {
-          guard let value = try measure(rule, now: time, changes: changes, ticket: &ticket,
+          guard let value = try measure(rule, url: url, now: time, changes: changes, ticket: &ticket,
                                         readings: &readings, rows: &rows) else { continue }
           bytes = value
         } catch {
           try Task.checkCancellation()
-          skipped += 1
+          skipped.append(.rule(rule, .unreadable))
           continue
         }
       }
       if bytes == 0 && rule.risk == .green { continue }
-      let delta = try db.delta(rule.id, bytes: readings[rule.id] ?? bytes, at: time)
-      rows.append(Sample(rule: rule, bytes: bytes, delta: delta, ticket: ticket))
+      rows.append(Sample(rule: rule, bytes: bytes, delta: nil, ticket: ticket))
     }
   }
 
-  private func measure(_ rule: Rule, now: Double, changes: DirectoryChanges, ticket: inout Ticket?,
+  private func measure(_ rule: Rule, url: URL, now: Double, changes: DirectoryChanges, ticket: inout Ticket?,
                        readings: inout [String: Int64], rows: inout [Sample]) throws -> Int64? {
     let cutoff = rule.id == "xcode" ? Date(timeIntervalSince1970: now - Discovery.day) : nil
-    guard let node = try DiskUsage.node(rule.url),
-      let result = try DiskUsage.inspect(rule.url, changes: changes, splitLength: rule.splitLength, cutoff: cutoff)
+    guard let node = try DiskUsage.node(url),
+      let result = try DiskUsage.inspect(url, changes: changes, splitLength: rule.splitLength, cutoff: cutoff)
     else {
       readings[rule.id] = 0
       return nil
@@ -131,7 +207,7 @@ actor History {
         $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value
       }
       for (key, amount) in largest.prefix(12) {
-        guard let part = rule.part(key), let child = try? Ticket.capture(part) else { continue }
+        guard url.path == rule.url.path, let part = rule.part(key), let child = try? Ticket.capture(part) else { continue }
         rows.append(Sample(rule: part, bytes: amount, delta: nil, ticket: child))
         remaining -= amount
       }
@@ -150,6 +226,7 @@ enum DiskUsage {
     var info = stat()
     guard lstat(url.path, &info) == 0 else {
       if errno == ENOENT { return nil }
+      if errno == ENOTDIR { throw POSIXError(.ENOTDIR) }
       throw CocoaError(.fileReadUnknown)
     }
     return info
@@ -224,6 +301,7 @@ final class Measurements {
       throw Failure.database
     }
     handle = db
+    guard sqlite3_busy_timeout(db, 250) == SQLITE_OK else { throw Failure.database }
     try execute(
       """
       CREATE TABLE IF NOT EXISTS measurements(

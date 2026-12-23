@@ -12,10 +12,26 @@ import UniformTypeIdentifiers
   @Published var date: Date?
   @Published var free: Int64?
   @Published var busy = false
+  var changingFiles: Bool { pausedAt != nil || !pendingIDs.isEmpty }
+  @Published private(set) var historyUnavailable = false
+  var historyNotice: String {
+    tr("履歴を使えません。増減とグラフは非表示です。",
+       "History is unavailable. Changes and the chart are hidden.")
+  }
   @Published private(set) var skippedCount = 0
-  var skippedNotice: String { Self.scanNotice(skippedCount) }
-  private static func scanNotice(_ skippedCount: Int) -> String {
-    tr("\(skippedCount)件を表示できませんでした。再スキャンまたはアクセス権の確認をお試しください。", "Couldn’t scan \(skippedCount) \(skippedCount == 1 ? "item" : "items"). Scan again or check access permissions.")
+  @Published private(set) var skippedItems: [ScanSkip] = []
+  var skippedNotice: String { Self.scanNotice(skippedCount, skippedItems) }
+
+  private static func scanNotice(_ count: Int, _ items: [ScanSkip]) -> String {
+    let title = tr("\(count)件未計測", "Skipped: \(count)")
+    var seen = Set<String>()
+    let lines = items.map(\.description)
+    let counts = Dictionary(grouping: lines, by: { $0 }).mapValues(\.count)
+    let details = lines.filter { seen.insert($0).inserted }.map { line in
+      let n = counts[line] ?? 1
+      return n == 1 ? line : "\(line) × \(n)"
+    }
+    return ([title] + details).joined(separator: "\n")
   }
   @Published private var messageText: (() -> String)?
   var notice: String { messageText?() ?? "" }
@@ -50,6 +66,14 @@ import UniformTypeIdentifiers
       }
     }
 
+    func restore(changes: inout DirectoryChanges) throws {
+      switch self {
+      case .row(_, _, let receipt): try receipt.restore()
+      case .development(let item, _, let receipt):
+        try changes.tracking(item, restoring: true) { try receipt.restore() }
+      }
+    }
+
     var practice: Bool {
       if case .row(let row, _, _) = self { return row.practice }
       return false
@@ -81,30 +105,84 @@ import UniformTypeIdentifiers
   var green: Int64 { rows.filter { $0.movable && !$0.practice }.reduce(0) { $0 + $1.bytes } }
   @Published private(set) var delta: Int64?
   var onUpdate: (() -> Void)?
+  @Published private(set) var scanFailed = false
+  var scanning: Bool { busy && !changingFiles }
+  var canScan: Bool { !busy && deadline == nil }
+  var scanHelp: String {
+    if scanning { return tr("計測中です。完了までお待ちください。", "Scanning. Wait for the scan to finish.") }
+    if changingFiles { return tr("処理が終わるまでお待ちください。", "Wait for the current operation to finish.") }
+    if deadline != nil {
+      return tr("元に戻せる間は再スキャンできません。", "Wait until the Undo period ends to scan again.")
+    }
+    return tr("再スキャン ⌘R", "Rescan ⌘R")
+  }
+
+  var growthText: String {
+    if scanning { return tr("計測中", "Scanning") }
+    if scanFailed { return tr("計測失敗", "Scan failed") }
+    return historyUnavailable ? "—" : growth(delta)
+  }
+
+  var bulkTitle: String {
+    guard step == 0 else { return tr("一括移動は練習後に使えます", "Bulk cleanup is available after practice") }
+    let targets = menuTargets
+    let size = capacity(targets.reduce(0) { $0 + $1.bytes })
+    return tr("再生成OK \(targets.count)件をゴミ箱へ（\(size)）",
+              "Trash \(targets.count) rebuildable \(targets.count == 1 ? "item" : "items") (\(size))")
+  }
+
+  func refreshFreeSpace() {
+    let volume = URL(fileURLWithPath: home.path)
+    free = try? volume.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity.map(Int64.init)
+  }
+
+  var scanFailureNotice: String {
+    date == nil ? tr("計測に失敗しました。再スキャンしてください。", "Scan failed. Try scanning again.")
+      : tr("計測失敗・前回の結果を表示中", "Scan failed. Showing previous results.")
+  }
+
+  func scanDidFail() {
+    scanFailed = true
+    show(self.scanFailureNotice)
+  }
+
+  func addSearchFolder(_ url: URL, to folders: inout ProjectFolders) -> ProjectFolders.Rejection? {
+    do {
+      try folders.add(url)
+      return nil
+    } catch {
+      let reason = (error as? ProjectFolders.Rejection) ?? .missing
+      announceResult(reason.localizedDescription)
+      return reason
+    }
+  }
+
   func scan() { refresh(force: true) }
   func refresh(force: Bool) {
-    guard !busy, deadline == nil else { return }
+    guard canScan else { return }
     busy = true
     Task {
       defer { busy = false }
       do {
         let result = try await history.scan(force: force, changes: directoryChanges)
-        free = try? FileManager.default.homeDirectoryForCurrentUser.resourceValues(forKeys: [
-          .volumeAvailableCapacityKey
-        ]).volumeAvailableCapacity.map(Int64.init)
+        refreshFreeSpace()
         display(result)
         feedback.weight(total)
-        if result.skipped > 0 {
-          let count = result.skipped
-          show(Self.scanNotice(count))
-        }
+        if result.skipped > 0 { show(Self.scanNotice(result.skipped, result.skippedItems)) }
         busy = false
         if !UserDefaults.standard.bool(forKey: "guided") && step == 0 { tutorial() }
         onUpdate?()
-      } catch { show(tr("計測に失敗しました。ルールと保存先を確認してください。", "Scan failed. Check the rules and storage location.")) }
+      } catch { scanDidFail() }
     }
   }
   func display(_ result: Snapshot) {
+    if scanFailed || notice == skippedNotice {
+      message?.cancel()
+      messageText = nil
+    }
+    scanFailed = false
+    historyUnavailable = result.historyUnavailable
+    skippedItems = result.skippedItems
     skippedCount = result.skipped
     development = result.development
     trend = result.trend
@@ -126,14 +204,26 @@ import UniformTypeIdentifiers
       return a.id < b.id
     }
   }
-  private func show(_ text: @escaping @autoclosure () -> String) {
+  var announce: (String) -> Void = { AccessibilityNotification.Announcement($0).post() }
+  private var recentAnnouncements: [String: TimeInterval] = [:]
+
+  func show(_ text: @escaping @autoclosure () -> String) {
     message?.cancel()
     messageText = text
+    announceResult(text())
     message = Task {
       try? await Task.sleep(for: .seconds(5))
       if !Task.isCancelled { messageText = nil }
     }
   }
+  func announceResult(_ value: String) {
+    let now = ProcessInfo.processInfo.systemUptime
+    recentAnnouncements = recentAnnouncements.filter { now - $0.value < 2 }
+    guard recentAnnouncements[value] == nil else { return }
+    recentAnnouncements[value] = now
+    announce(value)
+  }
+
   let feedback = Feedback()
   @Published private(set) var pendingIDs = Set<String>()
   @Published var beat: Beat?
@@ -248,23 +338,35 @@ import UniformTypeIdentifiers
     }
   }
 
+  private struct MoveFailures {
+    var busy = 0
+    var unverified = 0
+    var other = 0
+
+    mutating func record(_ error: Error) {
+      switch error {
+      case SafetyError.busy: busy += 1
+      case is Command.Failure, is Discovery.GitFailure: unverified += 1
+      default: other += 1
+      }
+    }
+  }
+
   private func move(_ targets: [Row], stamps: [String: Date] = [:]) {
     guard !busy, !targets.isEmpty else { return }
     pendingIDs = Set(targets.map(\.id))
     pauseUndo()
     Task {
-      let (moved, inUse) = await Task.detached { [changes = directoryChanges] in
-        var inUse = 0
+      let (moved, failures) = await Task.detached { [changes = directoryChanges] in
+        var failures = MoveFailures()
         var moved: [(Row, Receipt)] = []
         for row in targets where row.movable {
           guard let ticket = row.ticket else { continue }
           do {
             moved.append((row, try ticket.trash(ifUnchangedSince: stamps[row.id], changes: changes)))
-          } catch SafetyError.busy {
-            inUse += 1
-          } catch { continue }
+          } catch { failures.record(error) }
         }
-        return (moved, inUse)
+        return (moved, failures)
       }.value
       let previous = rows
       let entries = moved.map { row, receipt in
@@ -277,7 +379,7 @@ import UniformTypeIdentifiers
         rows.removeAll { row in moved.contains { $0.0.id == row.id } }
         celebrate(previous, changed: moved.map { $0.0 }, undo: false)
       }
-      finishMove(entries, requested: targets.count, inUse: inUse)
+      finishMove(entries, failures: failures)
     }
   }
 
@@ -295,19 +397,17 @@ import UniformTypeIdentifiers
     pauseUndo()
     pendingIDs = Set(displayed.map(\.id))
     Task {
-      let (moved, inUse, changes) = await Task.detached { [home, directoryChanges] in
+      let (moved, failures, changes) = await Task.detached { [home, directoryChanges] in
         var changes = directoryChanges
         var moved: [(DevelopmentItem, Receipt)] = []
-        var inUse = 0
+        var failures = MoveFailures()
         for item in displayed {
           do {
             let receipt = try Ticket.trashDevelopment(item, home: home, changes: &changes)
             moved.append((item, receipt))
-          } catch SafetyError.busy {
-            inUse += 1
-          } catch { continue }
+          } catch { failures.record(error) }
         }
-        return (moved, inUse, changes)
+        return (moved, failures, changes)
       }.value
       directoryChanges = changes
       let entries = moved.map { item, receipt in
@@ -317,7 +417,7 @@ import UniformTypeIdentifiers
         development.removeAll { item in moved.contains { $0.0.id == item.id } }
         updateDevelopmentTotals(undo: false)
       }
-      finishMove(entries, requested: displayed.count, inUse: inUse)
+      finishMove(entries, failures: failures)
     }
   }
 
@@ -357,11 +457,14 @@ import UniformTypeIdentifiers
         try await Task.detached { [simulators, home] in
           try simulators.delete(item, home: home)
         }.value
+        refreshFreeSpace()
         development.removeAll { $0.id == item.id }
         agentPlan = nil
         show(tr("シミュレータを削除しました。", "Simulator deleted."))
       } catch let reason as SimulatorControl.Failure {
         show(reason.message)
+      } catch is Command.Failure {
+        show(Self.verificationNotice)
       } catch SafetyError.busy {
         show(tr("使用中のシミュレータは削除できません。", "The simulator is in use."))
       } catch { show(SimulatorControl.Failure.changed.message) }
@@ -397,7 +500,7 @@ import UniformTypeIdentifiers
     }
   }
 
-  private func finishMove(_ moved: [UndoEntry], requested: Int, inUse: Int) {
+  private func finishMove(_ moved: [UndoEntry], failures: MoveFailures) {
     resumeUndo()
     pendingIDs.removeAll()
     if !moved.isEmpty {
@@ -409,12 +512,30 @@ import UniformTypeIdentifiers
       let value = capacity(amount)
       show(tr("\(value) をゴミ箱に移動しました", "\(value) moved to Trash"))
     }
-    let failed = requested - moved.count
-    if failed > inUse {
-      show(tr("\(failed)件を移動できませんでした。更新・保護対象・アクセス権を確認してください。", "Couldn’t move \(failed) \(failed == 1 ? "item" : "items"). Check for changes, protected files or permissions."))
-    } else if inUse > 0 {
-      show(tr("\(failed)件は他のアプリが使用中のため移動できませんでした。アプリを閉じてからもう一度試してください。", "Another app is using \(failed) \(failed == 1 ? "item" : "items"). Close it and try again."))
+    if failures.busy + failures.unverified + failures.other > 0 {
+      show(Self.failureNotice(failures))
     }
+  }
+
+  private static var verificationNotice: String {
+    tr("使用状況を確認できませんでした。少し待ってもう一度お試しください。",
+       "Couldn’t verify whether the item is in use. Wait a moment and try again.")
+  }
+
+  private static func failureNotice(_ failures: MoveFailures) -> String {
+    var messages = [String]()
+    if failures.unverified > 0 { messages.append(verificationNotice) }
+    if failures.busy > 0 {
+      let n = failures.busy
+      messages.append(tr("\(n)件は他のアプリが使用中のため移動できませんでした。アプリを閉じてからもう一度試してください。",
+                         "Another app is using \(n) \(n == 1 ? "item" : "items"). Close it and try again."))
+    }
+    if failures.other > 0 {
+      let n = failures.other
+      messages.append(tr("\(n)件を移動できませんでした。更新・保護対象・アクセス権を確認してください。",
+                         "Couldn’t move \(n) \(n == 1 ? "item" : "items"). Check for changes, protected files or permissions."))
+    }
+    return messages.joined(separator: "\n")
   }
 
   private func expire() {
@@ -423,34 +544,51 @@ import UniformTypeIdentifiers
     deadline = undoStack.last?.until
   }
 
-  func undo() {
+  func undo() async {
     guard !busy else { return }
     expire()
-    guard let group = undoStack.popLast() else { return }
+    guard let group = undoStack.last else { return }
+    // 復元中の期限切れ処理を止め、再試行には元の期限を使う。
+    pausedAt = Date()
+    busy = true
+    let (successes, retry, changes) = await Task.detached { [directoryChanges] in
+      var changes = directoryChanges
+      var successes = [UndoEntry]()
+      var retry = [UndoEntry]()
+      for entry in group.moved {
+        do {
+          try entry.restore(changes: &changes)
+          successes.append(entry)
+        } catch { retry.append(entry) }
+      }
+      return (successes, retry, changes)
+    }.value
+    directoryChanges = changes
+    undoStack.removeLast()
     var restored: [Row] = []
-    var retry: [UndoEntry] = []
-    for entry in group.moved {
-      do {
-        switch entry {
-        case let .row(row, children, receipt):
-          try receipt.restore()
-          restored.append(row)
-          development += children
-        case let .development(item, deducted, receipt):
-          try directoryChanges.tracking(item, restoring: true) { try receipt.restore() }
-          adjustParent(item, by: deducted)
-          development.append(item)
-        }
-      } catch {
-        retry.append(entry)
-        show(tr("復元できませんでした。元の場所とゴミ箱を確認してください。", "Couldn’t restore. Check the original location and Trash."))
+    for entry in successes {
+      switch entry {
+      case let .row(row, children, _):
+        restored.append(row)
+        development += children
+      case let .development(item, deducted, _):
+        adjustParent(item, by: deducted)
+        development.append(item)
       }
     }
-    if !retry.isEmpty { undoStack.append(UndoGroup(until: group.until, moved: retry)) }
+    if !retry.isEmpty {
+      undoStack.append(UndoGroup(until: group.until, moved: retry))
+      show(tr("復元できませんでした。元の場所とゴミ箱を確認してください。", "Couldn’t restore. Check the original location and Trash."))
+    }
+    pausedAt = nil
+    busy = false
     restoredDeadline = retry.isEmpty ? group.until : nil
     expire()
     guard retry.count < group.moved.count else { return }
-    if retry.isEmpty { messageText = nil }
+    if retry.isEmpty {
+      messageText = nil
+      announceResult(tr("元に戻しました", "Restored"))
+    }
     development.sort { $0.bytes > $1.bytes }
     guard !restored.isEmpty else {
       updateDevelopmentTotals(undo: true)

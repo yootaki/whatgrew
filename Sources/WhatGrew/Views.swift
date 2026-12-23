@@ -11,7 +11,7 @@ struct Measure: View {
 
     private var number: Text {
         let parts = value.split(separator: " ")
-        guard parts.count == 2 else {
+        guard parts.count == 2, parts[0].contains(where: { $0.isNumber }) else {
             return Text(value).font(.system(size: min(size, 21), weight: .semibold))
         }
         return Text(parts[0]).font(.system(size: size, weight: .semibold, design: .rounded))
@@ -67,7 +67,8 @@ struct MainView: View {
     @State private var highlighted: Risk?
     @State private var expanded: Set<String> = []
     @Environment(\.accessibilityReduceMotion) private var reduced
-    @FocusState private var focused: Bool
+    private enum Focus: Hashable { case list, action(String), copy(String) }
+    @FocusState private var focus: Focus?
 
     private var spring: Animation {
         reduced ? .easeOut(duration: 0.15) : .spring(duration: 0.28, bounce: 0.12)
@@ -112,7 +113,7 @@ struct MainView: View {
         .environment(\.locale, language.locale)
         .tint(theme.colors.ink)
         .sheet(isPresented: $showingDevelopment) { DevelopmentView(model: model, theme: theme) }
-        .onAppear { focused = true }
+        .onAppear { focus = .list }
         .onKeyPress("c", phases: .down) { key in
             guard key.modifiers == .command else { return .ignored }
             model.copy(masked: true)
@@ -120,12 +121,6 @@ struct MainView: View {
         }
         .onKeyPress(.downArrow) { move(1); return .handled }
         .onKeyPress(.upArrow) { move(-1); return .handled }
-        .onKeyPress(.return, phases: .down) { _ in
-            guard let row = model.rows.first(where: { $0.id == selected }) else { return .ignored }
-            if row.risk == .yellow { toggle(row) }
-            else if canTrash(row) { model.trash(row) }
-            return .handled
-        }
         .onExitCommand {
             if let selected, expanded.contains(selected) { expanded.remove(selected) }
             else if selected != nil { selected = nil }
@@ -134,18 +129,22 @@ struct MainView: View {
     }
 
     @ViewBuilder private var notice: some View {
-        if !model.notice.isEmpty && !(model.deadline != nil && model.notice.hasSuffix(tr("をゴミ箱に移動しました", " moved to Trash"))) {
-            if model.notice == model.skippedNotice {
-                Label(tr("\(model.skippedCount)件未計測", "Skipped: \(model.skippedCount)"), systemImage: "exclamationmark.triangle")
-                    .font(.callout).help(model.notice).accessibilityLabel(model.notice)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .padding(.horizontal, 22).padding(.vertical, 6)
-            } else {
-                Text(model.notice).font(.callout).monospacedDigit().multilineTextAlignment(.trailing)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .padding(.horizontal, 22).padding(.vertical, 6)
-                    .accessibilityLabel(model.notice)
-            }
+        if model.historyUnavailable {
+            Label(model.historyNotice, systemImage: "exclamationmark.triangle")
+                .font(.callout).padding(.vertical, 6)
+        }
+        if model.skippedCount > 0 {
+            Label(tr("\(model.skippedCount)件未計測", "Skipped: \(model.skippedCount)"), systemImage: "exclamationmark.triangle")
+                .font(.callout).help(model.skippedNotice).accessibilityLabel(model.skippedNotice)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(.horizontal, 22).padding(.vertical, 6)
+        }
+        if !model.notice.isEmpty && model.notice != model.skippedNotice &&
+            !(model.deadline != nil && model.notice.hasSuffix(tr("をゴミ箱に移動しました", " moved to Trash"))) {
+            Text(model.notice).font(.callout).monospacedDigit().multilineTextAlignment(.trailing)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(.horizontal, 22).padding(.vertical, 6)
+                .accessibilityLabel(model.notice)
         }
     }
 
@@ -156,11 +155,11 @@ struct MainView: View {
         return VStack(spacing: 16) {
             HStack(spacing: 14) {
                 BoxCat(model: model, size: 56)
-                Measure(label: tr("7日間", "7 days"), value: growth(model.delta), size: 32, alignment: .leading)
+                Measure(label: tr("7日間", "7 days"), value: model.growthText, size: 32, alignment: .leading)
                     .foregroundStyle(theme.colors.ink, Color.primary)
                     .help(tr("保護中の項目を含む全体の増減", "Total change including protected items"))
                 Spacer(minLength: 0)
-                if model.trend.count > 1 {
+                if !model.scanFailed && model.trend.count > 1 {
                     GrowthChart(points: model.trend, ink: theme.colors.ink, compact: true)
                         .frame(minWidth: 80, idealWidth: 128, maxWidth: 140)
                         .accessibilityLabel(tr("整理候補の推移", "Cleanup trend"))
@@ -178,8 +177,8 @@ struct MainView: View {
                         if model.busy { ProgressView().controlSize(.small) }
                         else { Label(tr("再スキャン", "Rescan"), systemImage: "arrow.clockwise").font(.callout).fixedSize() }
                     }
-                    .buttonStyle(.plain).help(tr("再スキャン ⌘R", "Rescan ⌘R")).accessibilityLabel(tr("再スキャン", "Rescan"))
-                    .keyboardShortcut("r").disabled(model.busy || model.deadline != nil)
+                    .buttonStyle(.plain).help(model.scanHelp).accessibilityLabel(tr("再スキャン", "Rescan"))
+                    .keyboardShortcut("r").disabled(!model.canScan)
                     options
                 }
                 .font(.system(size: 15, weight: .medium))
@@ -211,7 +210,7 @@ struct MainView: View {
             Toggle(tr("触覚フィードバック", "Haptic feedback"), isOn: $model.haptics)
             Toggle(tr("効果音", "Sound effects"), isOn: $model.sound)
             Divider()
-            Button(tr("WhatGrew を終了", "Quit WhatGrew")) { NSApp.terminate(nil) }.keyboardShortcut("q").disabled(model.busy)
+            Button(tr("WhatGrew を終了", "Quit WhatGrew")) { NSApp.terminate(nil) }.keyboardShortcut("q").disabled(model.changingFiles)
         } label: {
             Image(systemName: "ellipsis.circle").font(.title3)
         }
@@ -288,11 +287,19 @@ struct MainView: View {
                 }
 
             }
-            .focusable().focusEffectDisabled().focused($focused)
+            .focusable().focusEffectDisabled().focused($focus, equals: .list)
+            .onKeyPress(.return, phases: .down) { key in
+                guard key.modifiers.isEmpty,
+                      let row = Self.returnTarget(model.rows, selected: selected, focused: focus == .list)
+                else { return .ignored }
+                if row.risk == .yellow { toggle(row) }
+                else if canTrash(row) { model.trash(row) }
+                return .handled
+            }
             .onChange(of: selected) { _, id in if let id { proxy.scrollTo(id) } }
             .overlay {
                 if visible.isEmpty {
-                    if model.busy { ProgressView(tr("容量を計測中…", "Scanning…")) }
+                    if model.scanning { ProgressView(tr("容量を計測中…", "Scanning…")) }
                     else { Text(tr("表示できる項目はありません", "No items to show")).foregroundStyle(.secondary) }
                 }
             }
@@ -326,7 +333,7 @@ struct MainView: View {
             .contentShape(Rectangle())
             .onTapGesture {
                 selected = row.id
-                focused = true
+                focus = .list
                 if row.risk == .yellow { withAnimation(spring) { toggle(row) } }
             }
             .onHover { inside in
@@ -337,6 +344,8 @@ struct MainView: View {
             Divider().frame(height: 1).padding(.leading, 60)
         }
         .background(highlighted == row.risk && !row.practice ? row.risk.tint(scheme).opacity(0.08) : Color.clear)
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(selected == row.id ? .isSelected : [])
         .background(selected == row.id ? theme.colors.ink.opacity(0.11) :
                         Color.primary.opacity(hovered == row.id ? 0.04 : 0))
     }
@@ -351,7 +360,7 @@ struct MainView: View {
         } else if model.pendingIDs.contains(row.id) {
             ProgressView().controlSize(.small).frame(width: 74, height: 32)
         } else {
-            controls(row)
+            controls(row).focused($focus, equals: .action(row.id))
         }
     }
 
@@ -367,6 +376,7 @@ struct MainView: View {
                 Text(tr("消すと何が起きるか　", "If removed  ")).bold() + Text(row.impact)
                 if !row.localOnly {
                     Button(tr("この項目をAIログでコピー（実パス付き）", "Copy AI log with full path")) { model.copy(row: row) }
+                        .focused($focus, equals: .copy(row.id))
                 }
             }
             .font(.callout).frame(maxWidth: .infinity, alignment: .leading)
@@ -381,6 +391,7 @@ struct MainView: View {
             Button { model.trash(row) } label: {
                 Label(tr("ゴミ箱へ", "Trash"), systemImage: "trash")
             }.buttonStyle(ActionStyle(compact: true, outline: theme.colors.ink)).disabled(!canTrash(row))
+            .accessibilityLabel(tr("\(row.name)をゴミ箱へ", "Move \(row.name) to Trash"))
         case .yellow:
             Button {
                 withAnimation(spring) { toggle(row) }
@@ -390,6 +401,8 @@ struct MainView: View {
                     Image(systemName: expanded.contains(row.id) ? "chevron.up" : "chevron.down").font(.caption)
                 }.font(.callout).padding(.horizontal, 10).frame(height: 27).contentShape(Rectangle())
             }.buttonStyle(.plain)
+            .accessibilityLabel(tr("\(row.name)の詳細", "Details for \(row.name)"))
+            .accessibilityValue(expanded.contains(row.id) ? tr("展開中", "Expanded") : tr("折りたたみ", "Collapsed"))
         case .red:
             Image(systemName: "lock.fill").foregroundStyle(.secondary).accessibilityLabel(tr("保護中", "Protected"))
         }
@@ -398,6 +411,11 @@ struct MainView: View {
     private func canTrash(_ row: Row) -> Bool {
         row.risk == .green && row.movable && !model.busy && model.step != 2 &&
             (model.step != 1 || (model.real != row.practice && model.deadline == nil))
+    }
+
+    static func returnTarget(_ rows: [Row], selected: String?, focused: Bool) -> Row? {
+        guard focused else { return nil }
+        return rows.first { $0.id == selected }
     }
 
     private func move(_ direction: Int) {
@@ -414,10 +432,10 @@ struct MainView: View {
     private var actions: some View {
         HStack {
             Button(action: model.trashAll) {
-                Label(tr("再生成OK \(model.menuTargets.count)件をゴミ箱へ（\(capacity(model.green))）", "Trash \(model.menuTargets.count) rebuildable items (\(capacity(model.green)))"), systemImage: "trash")
+                Label(model.bulkTitle, systemImage: "trash")
             }
             .buttonStyle(ActionStyle(primary: true))
-            .disabled(model.busy || model.step != 0 || model.green == 0)
+            .disabled(model.busy || model.step != 0 || model.menuTargets.isEmpty)
             Spacer()
             Button { model.copy() } label: {
                 Label(tr("AIログをコピー（実パス付き）", "Copy AI log with full paths"), systemImage: "doc.on.doc")
@@ -444,7 +462,7 @@ struct UndoBar: View {
                 Text(model.notice.hasSuffix(tr("をゴミ箱に移動しました", " moved to Trash")) ? model.notice : tr("ゴミ箱に移動しました", "Moved to Trash"))
                     .fontWeight(.medium).monospacedDigit()
                 Spacer()
-                Button(tr("元に戻す ⌘Z", "Undo ⌘Z"), action: model.undo)
+                Button(tr("元に戻す ⌘Z", "Undo ⌘Z")) { Task { await model.undo() } }
                     .keyboardShortcut("z").buttonStyle(ActionStyle()).disabled(model.busy)
             }
             .padding(.horizontal, 22).padding(.vertical, 6)

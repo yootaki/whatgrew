@@ -2,22 +2,22 @@ import XCTest
 @testable import WhatGrew
 
 final class DevelopmentCleanupTests: XCTestCase {
-  private let fm = FileManager.default
-  private let home = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent(".build")
+  let fm = FileManager.default
+  let home = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent(".build")
     .appendingPathComponent("whatgrew-test-" + UUID().uuidString)
   private var derived: URL { home.appendingPathComponent("Library/Developer/Xcode/DerivedData") }
   private var build: URL { derived.appendingPathComponent("App-abcdefghijklmnopqrstuvwxyzab/Build") }
-  private let old = Date().addingTimeInterval(-90_000)
+  let old = Date().addingTimeInterval(-90_000)
 
   override func tearDownWithError() throws {
     if fm.fileExists(atPath: home.path) { try fm.removeItem(at: home) }
   }
 
-  private func age(_ url: URL) throws {
+  func age(_ url: URL) throws {
     try fm.setAttributes([.modificationDate: old], ofItemAtPath: url.path)
   }
 
-  private func artifact(_ folder: URL) throws {
+  func artifact(_ folder: URL) throws {
     try fm.createDirectory(at: folder, withIntermediateDirectories: true)
     let file = folder.appendingPathComponent("data")
     try Data(repeating: 7, count: 8192).write(to: file)
@@ -25,7 +25,7 @@ final class DevelopmentCleanupTests: XCTestCase {
     try age(folder)
   }
 
-  private func git(_ root: URL, _ args: String...) throws {
+  func git(_ root: URL, _ args: String...) throws {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: "/usr/bin/git")
     p.arguments = ["-C",root.path,"-c","user.name=Test","-c","user.email=fixture@example.invalid",
@@ -36,9 +36,9 @@ final class DevelopmentCleanupTests: XCTestCase {
     XCTAssertEqual(p.terminationStatus, 0)
   }
 
-  private func worktree(_ folder: String = ".codex/worktrees") throws -> URL {
+  func worktree(_ folder: String = ".codex/worktrees", group: String = "group") throws -> URL {
     let repo = home.appendingPathComponent("main")
-    let tree = home.appendingPathComponent(folder + "/group/old tree")
+    let tree = home.appendingPathComponent(folder + "/" + group + "/old tree")
     try fm.createDirectory(at: repo, withIntermediateDirectories: true)
     try git(repo,"init","-q")
     try "build/\n.dart_tool/\n".write(to: repo.appendingPathComponent(".gitignore"), atomically: true, encoding: .utf8)
@@ -100,8 +100,8 @@ final class DevelopmentCleanupTests: XCTestCase {
     XCTAssertEqual(model.total, 99_000 - items.reduce(0) { $0 + $1.bytes })
     XCTAssertEqual(model.total + model.movedBytes, 99_000)
     XCTAssertEqual(model.delta, 300)
-    model.undo()
-    model.undo()
+    await model.undo()
+    await model.undo()
     XCTAssertEqual(model.total, 99_000)
     XCTAssertEqual(model.movedBytes, 0)
     XCTAssertEqual(model.development.count, 2)
@@ -109,7 +109,7 @@ final class DevelopmentCleanupTests: XCTestCase {
     try await waitForMove(model)
     XCTAssertTrue(model.development.isEmpty)
     XCTAssertEqual(model.undoBytes, items.reduce(0) { $0 + $1.bytes })
-    model.undo()
+    await model.undo()
     XCTAssertNil(model.deadline)
     XCTAssertEqual(model.development.count, 2)
     try fm.createDirectory(at: tree.appendingPathComponent("other"), withIntermediateDirectories: false)
@@ -135,7 +135,7 @@ final class DevelopmentCleanupTests: XCTestCase {
     try await waitForMove(model)
     XCTAssertEqual(model.development.map { $0.url.lastPathComponent }, ["build"])
     XCTAssertEqual(model.movedBytes, 0)
-    model.undo()
+    await model.undo()
     try "build/\n.dart_tool/\n".write(to: source, atomically: false, encoding: .utf8)
     try age(source)
     try git(tree,"add","-f","build/data")
@@ -162,7 +162,7 @@ final class DevelopmentCleanupTests: XCTestCase {
     try age(derived)
     let rule = try XCTUnwrap(Rule.load().first { $0.id == "xcode" })
     return Sample(rule: rule, bytes: try XCTUnwrap(DiskUsage.measure(derived)), delta: 88,
-                  ticket: try Ticket.captureDerivedData(in: home))
+                  ticket: try Ticket.captureCache(rule, in: home))
   }
 
   @MainActor func testXcodeChildParentAndSharedUndo() async throws {
@@ -178,17 +178,17 @@ final class DevelopmentCleanupTests: XCTestCase {
     try await waitForMove(model)
     XCTAssertFalse(fm.fileExists(atPath: derived.path))
     XCTAssertEqual(model.movedBytes, row.bytes)
-    model.undo()
+    await model.undo()
     XCTAssertGreaterThanOrEqual(try XCTUnwrap(model.deadline), first)
     XCTAssertTrue(model.development.isEmpty)
-    model.undo()
+    await model.undo()
     XCTAssertEqual(model.green, row.bytes)
     XCTAssertEqual(model.development, [item])
     model.trashFromMenu(model.menuTargets)
     try await waitForMove(model)
     XCTAssertTrue(model.development.isEmpty)
     XCTAssertTrue(model.rows.isEmpty)
-    model.undo()
+    await model.undo()
     XCTAssertEqual(model.development, [item])
     XCTAssertEqual(model.movedBytes, 0)
   }
@@ -263,14 +263,14 @@ final class DevelopmentCleanupTests: XCTestCase {
     XCTAssertEqual(try Data(contentsOf: outside), Data([9]))
     XCTAssertNotNil(model.deadline)
     model.busy = true
-    model.undo()
+    await model.undo()
     XCTAssertFalse(fm.fileExists(atPath: build.path))
     model.busy = false
     try fm.createDirectory(at: build, withIntermediateDirectories: false)
-    model.undo()
+    await model.undo()
     XCTAssertNotNil(model.deadline)
     try fm.removeItem(at: build)
-    model.undo()
+    await model.undo()
     XCTAssertNil(model.deadline)
     XCTAssertEqual(try Data(contentsOf: link), Data([9]))
   }
@@ -308,6 +308,7 @@ extension DevelopmentCleanupTests {
     try await waitForMove(model)
     let list = ["list","devices","--json"]
     XCTAssertEqual(commands, [list, ["delete",id], list])
+    XCTAssertGreaterThan(try XCTUnwrap(model.free), 0)
     XCTAssertTrue(model.development.isEmpty)
     XCTAssertNil(model.deadline)
     XCTAssertTrue(fm.fileExists(atPath: item.url.path))
@@ -321,13 +322,13 @@ extension DevelopmentCleanupTests {
     let first = try XCTUnwrap(model.deadline)
     let start = Date()
     model.pauseUndo(at: start)
-    model.undo()
+    await model.undo()
     XCTAssertFalse(fm.fileExists(atPath: build.path))
     XCTAssertEqual(model.undoRemaining(until: first, at: start.addingTimeInterval(60)), first.timeIntervalSince(start), accuracy: 0.01)
     model.resumeUndo(at: start.addingTimeInterval(60))
     XCTAssertEqual(model.undoRemaining(until: first, at: first.addingTimeInterval(-3)), 3, accuracy: 0.01)
     XCTAssertEqual(try XCTUnwrap(model.deadline).timeIntervalSince(first), 60, accuracy: 0.01)
-    model.undo()
+    await model.undo()
     XCTAssertTrue(fm.fileExists(atPath: build.path))
   }
 
@@ -408,11 +409,18 @@ extension DevelopmentCleanupTests {
     XCTAssertTrue(items.allSatisfy { !fm.fileExists(atPath: $0.url.path) })
     let blocked = tree.appendingPathComponent("ios/Pods")
     try fm.createDirectory(at: blocked, withIntermediateDirectories: false)
-    model.undo()
+    let until = try XCTUnwrap(model.deadline)
+    var states = [Bool]()
+    let observation = model.$busy.dropFirst().sink { states.append($0) }
+    await model.undo()
+    observation.cancel()
+    XCTAssertEqual(states, [true, false])
+    XCTAssertNil(model.restoredDeadline)
+    XCTAssertEqual(model.deadline, until)
     XCTAssertEqual(model.development.count, 3)
     XCTAssertNotNil(model.deadline)
     try fm.removeItem(at: blocked)
-    model.undo()
+    await model.undo()
     XCTAssertNil(model.deadline)
     XCTAssertEqual(Set(model.development.map(\.id)), Set(items.map(\.id)))
     XCTAssertTrue(items.allSatisfy { fm.fileExists(atPath: $0.url.appendingPathComponent("data").path) })
@@ -428,7 +436,7 @@ extension DevelopmentCleanupTests {
     XCTAssertNotNil(model.deadline)
     model.deleteSimulator(simulator)
     XCTAssertFalse(model.busy)
-    model.undo()
+    await model.undo()
     XCTAssertTrue(fm.fileExists(atPath: build.path))
   }
 
@@ -486,7 +494,7 @@ extension DevelopmentCleanupTests {
     XCTAssertEqual(model.movedBytes, 1024)
     XCTAssertEqual(model.undoBytes, item.bytes)
     XCTAssertEqual(model.rows.first?.risk, .yellow)
-    model.undo()
+    await model.undo()
     XCTAssertEqual(model.total, 1024)
     XCTAssertEqual(model.movedBytes, 0)
     XCTAssertEqual(model.rows.first?.delta, 100)
@@ -534,5 +542,259 @@ extension DevelopmentCleanupTests {
     XCTAssertEqual(commands, [["list","devices","--json"]])
     XCTAssertEqual(model.development, [item])
     XCTAssertNil(model.deadline)
+  }
+}
+
+extension DevelopmentCleanupTests {
+  #if DEBUG
+  func testCacheRecheckedAfterIdle() throws {
+    let rule = try XCTUnwrap(Rule.load().first { $0.id == "npx" })
+    let nested = home.appendingPathComponent(".npm/_npx/0123456789abcdef/nested")
+    try artifact(nested)
+    let ticket = try Ticket.captureCache(rule, in: home)
+    let file = nested.appendingPathComponent(".env")
+    XCTAssertThrowsError(try ticket.trash(afterIdle: { try Data().write(to: file) }))
+    XCTAssertTrue(fm.fileExists(atPath: file.path))
+  }
+  #endif
+
+  func testHungSafetyCommandsFailClosed() throws {
+    try fm.createDirectory(at: home, withIntermediateDirectories: true)
+    let tool = home.appendingPathComponent("slow")
+    for code in [0, 1] {
+      try "#!/bin/sh\n/bin/sleep 2 &\n/bin/sleep 1\nexit \(code)\n".write(to: tool, atomically: true, encoding: .utf8)
+      try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
+      let start = Date()
+      if code == 0 {
+        XCTAssertThrowsError(try Discovery.git(home, [], tool: tool, limit: 0.1))
+      } else {
+        XCTAssertThrowsError(try Ticket.checkIdle(home, tool: tool, limit: 0.1))
+      }
+      XCTAssertLessThan(Date().timeIntervalSince(start), 0.9)
+    }
+  }
+
+  func testInheritedOutputAndLsofWarnings() throws {
+    try fm.createDirectory(at: home, withIntermediateDirectories: true)
+    let tool = home.appendingPathComponent("fake")
+    try "#!/bin/sh\n/bin/sleep 3 &\nprintf ok\n".write(to: tool, atomically: true, encoding: .utf8)
+    try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
+    let start = Date()
+    XCTAssertEqual(try Discovery.git(home, [], tool: tool, limit: 1).data, Data("ok".utf8))
+    XCTAssertLessThan(Date().timeIntervalSince(start), 2)
+    try "#!/bin/sh\necho warning >&2\nexit 1\n".write(to: tool, atomically: false, encoding: .utf8)
+    XCTAssertThrowsError(try Ticket.checkIdle(home, tool: tool))
+  }
+}
+
+extension DevelopmentCleanupTests {
+  #if DEBUG
+  func testCacheOpenedDuringInspectionStaysInPlace() throws {
+    let rule = try XCTUnwrap(Rule.load().first { $0.id == "uv" })
+    let root = home.deletingLastPathComponent().appendingPathComponent(home.lastPathComponent + "-パッケージ")
+    defer { try? fm.removeItem(at: root) }
+    let nested = rule.url(in: root).appendingPathComponent("日本語")
+    try artifact(nested)
+    let ticket = try Ticket.captureCache(rule, in: root)
+    let file = nested.appendingPathComponent("data")
+    var handle: FileHandle?
+    defer { try? handle?.close() }
+    XCTAssertThrowsError(try ticket.trash(afterIdle: { handle = try FileHandle(forReadingFrom: file) })) {
+      XCTAssertEqual($0 as? SafetyError, .busy)
+    }
+    XCTAssertTrue(fm.fileExists(atPath: file.path))
+  }
+  #endif
+
+  func testGitFailureCountsOncePerTree() throws {
+    let tree = try worktree()
+    for path in ["ios/Pods", "android/.gradle"] { try artifact(tree.appendingPathComponent(path)) }
+    let metadata = tree.appendingPathComponent(".git")
+    try age(tree)
+    for permissions in [0, 0o600] {
+      try fm.setAttributes([.posixPermissions: permissions], ofItemAtPath: metadata.path)
+      if permissions != 0 { try "gitdir: missing\n".write(to: metadata, atomically: false, encoding: .utf8) }
+      var skipped = [ScanSkip]()
+      XCTAssertTrue(try Discovery.scan(home: home, skipped: &skipped).isEmpty)
+      XCTAssertEqual(skipped.count, 1)
+      XCTAssertTrue(skipped.first?.description.contains("old tree · " + tr("Gitの状態を確認できません", "Couldn’t check Git status")) == true)
+    }
+  }
+
+  func testGitStatusAndRevalidationFailures() throws {
+    let tree = try worktree()
+    let item = try XCTUnwrap(Discovery.scan(home: home).first)
+    let tool = home.appendingPathComponent("git-status")
+    for code in [1, 128] {
+      try "#!/bin/sh\nexit \(code)\n".write(to: tool, atomically: true, encoding: .utf8)
+      try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
+      if code == 1 {
+        XCTAssertEqual(try Discovery.git(tree, ["check-ignore", "-q"], tool: tool).status, 1)
+      } else {
+        XCTAssertThrowsError(try Discovery.git(tree, ["check-ignore", "-q"], tool: tool))
+      }
+      XCTAssertThrowsError(try Discovery.git(tree, ["ls-files"], tool: tool))
+    }
+    try "gitdir: missing\n".write(to: tree.appendingPathComponent(".git"), atomically: false, encoding: .utf8)
+    XCTAssertThrowsError(try Discovery.revalidate(item, home: home))
+    XCTAssertThrowsError(try Discovery.recheck(item, cutoff: Date().addingTimeInterval(-Discovery.day)))
+    XCTAssertTrue(fm.fileExists(atPath: item.url.path))
+  }
+
+  func testGitExcludedOutputsDoNotCountAsSkipped() throws {
+    let tree = try worktree()
+    try git(tree, "add", "-f", "build/data")
+    let ignore = tree.appendingPathComponent(".gitignore")
+    try "build/\n".write(to: ignore, atomically: false, encoding: .utf8)
+    try age(ignore)
+    var skipped = [ScanSkip]()
+    XCTAssertTrue(try Discovery.scan(home: home, skipped: &skipped).isEmpty)
+    XCTAssertTrue(skipped.isEmpty)
+
+    // 登録済みの作業場所を複製しても、複製先は worktree list に載らない。
+    let copy = tree.deletingLastPathComponent().appendingPathComponent("unregistered")
+    try fm.copyItem(at: tree, to: copy)
+    let copyIgnore = copy.appendingPathComponent(".gitignore")
+    try ".dart_tool/\n".write(to: copyIgnore, atomically: false, encoding: .utf8)
+    try age(copyIgnore)
+    try age(copy)
+    XCTAssertTrue(try Discovery.scan(home: home, skipped: &skipped).isEmpty)
+    XCTAssertTrue(skipped.isEmpty)
+  }
+}
+
+final class CommandTests: XCTestCase {
+  private func shell(_ script: String) -> Process {
+    let task = Process()
+    task.executableURL = URL(fileURLWithPath: "/bin/sh")
+    task.arguments = ["-c", script]
+    return task
+  }
+
+  func testLargeCombinedOutputThroughPipe() throws {
+    let task = shell("test -p /dev/stdout || exit 42; /bin/dd if=/dev/zero bs=65536 count=16 2>/dev/null; printf end >&2")
+    let result = try Command.run(task, limit: 5, output: .combined)
+    XCTAssertEqual(result.status, 0)
+    XCTAssertEqual(result.data, Data(repeating: 0, count: 1_048_576) + Data("end".utf8))
+  }
+
+  func testTimeoutDespiteContinuousOutput() {
+    let task = shell("while :; do printf data; done")
+    XCTAssertThrowsError(try Command.run(task, limit: 0.1)) {
+      XCTAssertEqual($0 as? Command.Failure, .timeout)
+    }
+    task.waitUntilExit()
+    XCTAssertEqual(task.terminationStatus, SIGKILL)
+  }
+
+  func testNoDescriptorLeakWithInheritedOutput() throws {
+    func count() -> Int { (0..<256).filter { fcntl(Int32($0), F_GETFD) >= 0 }.count }
+    _ = try Command.run(shell("true"), limit: 2)
+    let before = count()
+    let started = Date()
+    let result = try Command.run(shell("/bin/sleep 4 & printf ok"), limit: 2)
+    XCTAssertEqual(result.data, Data("ok".utf8))
+    XCTAssertLessThan(Date().timeIntervalSince(started), 2)
+    for _ in 0..<24 {
+      XCTAssertEqual(try Command.run(shell("printf test"), limit: 2).data, Data("test".utf8))
+      let missing = Process()
+      missing.executableURL = URL(fileURLWithPath: "/dev/null/missing")
+      XCTAssertThrowsError(try Command.run(missing, limit: 2))
+    }
+    XCTAssertLessThanOrEqual(count(), before + 2)
+  }
+}
+
+extension DevelopmentCleanupTests {
+  func testTrackedCaseVariantsExcludeBuildAndNestedPods() throws {
+    let tree = try worktree()
+    let ignore = tree.appendingPathComponent(".gitignore")
+    try "build/\nios/Pods/\n".write(to: ignore, atomically: false, encoding: .utf8)
+    try age(ignore)
+    try artifact(tree.appendingPathComponent("ios/Pods"))
+    try age(tree)
+    let original = try Discovery.scan(home: home)
+    XCTAssertEqual(original.count, 2)
+    let hash = try Discovery.git(tree, ["rev-parse", "HEAD:.gitignore"]).data
+    let blob = String(decoding: hash, as: UTF8.self).trimmingCharacters(in: .newlines)
+    for path in ["Build/data", "iOS/Pods/data"] {
+      try git(tree, "update-index", "--add", "--cacheinfo", "100644", blob, path)
+    }
+    let index = try Discovery.git(tree, ["ls-files", "-z"]).data
+    XCTAssertTrue(String(decoding: index, as: UTF8.self).contains("Build/data"))
+    XCTAssertTrue(try Discovery.scan(home: home).isEmpty)
+    for item in original {
+      XCTAssertThrowsError(try Discovery.recheck(item, cutoff: Date().addingTimeInterval(-Discovery.day)))
+    }
+  }
+
+  func testIncompleteGitListingBlocksRevalidationAndCountsOnce() throws {
+    let tree = try worktree()
+    let item = try XCTUnwrap(Discovery.scan(home: home).first)
+    let source = tree.appendingPathComponent("sources")
+    try artifact(source)
+    try age(tree)
+    try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: source.path)
+    defer { try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: source.path) }
+    var skipped = [ScanSkip]()
+    XCTAssertTrue(try Discovery.scan(home: home, skipped: &skipped).isEmpty)
+    XCTAssertEqual(skipped.count, 1)
+    XCTAssertTrue(skipped.first?.description.contains("Git") == true)
+    XCTAssertThrowsError(try Discovery.revalidate(item, home: home))
+    XCTAssertThrowsError(try Discovery.recheck(item, cutoff: Date().addingTimeInterval(-Discovery.day)))
+  }
+
+  func testCombiningMarkAfterWorktreeRoot() throws {
+    _ = try worktree(".claude/worktrees", group: "\u{0301}group")
+    let items = try Discovery.scan(home: home)
+    XCTAssertEqual(items.count, 2)
+    XCTAssertTrue(items.allSatisfy { !$0.canTrash })
+  }
+
+  func testCombiningMarkWithCodexParent() throws {
+    _ = try worktree(group: "\u{3099}group")
+    let items = try Discovery.scan(home: home)
+    XCTAssertEqual(items.count, 2)
+    XCTAssertTrue(items.allSatisfy { $0.parentID == "codex" })
+  }
+
+  func testCapitalizedStandardFolderIsScanned() throws {
+    _ = try worktree("Dev/Example/.claude/worktrees")
+    let items = try Discovery.scan(home: home)
+    XCTAssertEqual(items.count, 2)
+    XCTAssertTrue(items.allSatisfy { $0.displayPath.hasPrefix("~/Dev/Example/") })
+  }
+
+  @MainActor func testGitVerificationFailureHasOwnMessage() async throws {
+    let tree = try worktree()
+    let model = try model()
+    let item = try XCTUnwrap(model.developmentBuilds.first)
+    try "gitdir: missing\n".write(to: tree.appendingPathComponent(".git"), atomically: false, encoding: .utf8)
+    model.trashDevelopment([item])
+    try await waitForMove(model)
+    XCTAssertTrue(model.notice.contains(tr("確認できませんでした", "Couldn’t verify")))
+    XCTAssertTrue(fm.fileExists(atPath: item.url.path))
+  }
+
+  func testTrackedPathsTreatSpecialCharactersLiterally() throws {
+    let tree = try worktree()
+    try git(tree, "add", "-f", "build/data")
+    for path in ["b*ild", "b[ui]ild", "b?ild", ":(glob)build"] {
+      XCTAssertFalse(try Discovery.kept(path, in: tree))
+    }
+    try artifact(tree.appendingPathComponent("b[ui]ild"))
+    try git(tree, "add", "-f", "--", ":(literal)b[ui]ild/data")
+    XCTAssertTrue(try Discovery.kept("B[ui]ild", in: tree))
+  }
+
+  func testUnreadableBuildHasTreeName() throws {
+    let tree = try worktree()
+    let build = tree.appendingPathComponent("build")
+    try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: build.path)
+    defer { try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: build.path) }
+    var skipped = [ScanSkip]()
+    _ = try Discovery.scan(home: home, skipped: &skipped)
+    XCTAssertEqual(skipped.count, 1)
+    XCTAssertTrue(skipped.first?.description.contains("old tree · build") == true)
   }
 }

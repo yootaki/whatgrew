@@ -1,6 +1,6 @@
 import SwiftUI
 
-@main @MainActor final class WhatGrewApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
+@main @MainActor final class WhatGrewApp: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSWindowDelegate {
   private let model = Model()
   private var status: NSStatusItem!
   private let popover = NSPopover()
@@ -93,6 +93,7 @@ import SwiftUI
     if popover.isShown {
       popover.performClose(nil)
     } else {
+      model.refreshFreeSpace()
       popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
     }
   }
@@ -105,23 +106,28 @@ import SwiftUI
       panel.titlebarAppearsTransparent = true
       panel.title = "WhatGrew"
       panel.isReleasedWhenClosed = false
+      panel.delegate = self
       panel.center()
       window = panel
     }
     NSApp.activate(ignoringOtherApps: true)
     window?.makeKeyAndOrderFront(nil)
   }
+  func windowDidBecomeKey(_ notification: Notification) {
+    if notification.object as? NSWindow === window { model.refreshFreeSpace() }
+  }
+
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
     if status != nil { open() }
     return false
   }
 
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-    guard LaunchPolicy.wait(busy: model.busy, deadline: model.deadline) else { return .terminateNow }
+    guard LaunchPolicy.wait(changingFiles: model.changingFiles, deadline: model.deadline) else { return .terminateNow }
     let limit = ProcessInfo.processInfo.systemUptime + 19
     let timer = Timer(timeInterval: 0.1, repeats: true) { timer in
       MainActor.assumeIsolated {
-        let ready = !LaunchPolicy.wait(busy: self.model.busy, deadline: self.model.deadline)
+        let ready = !LaunchPolicy.wait(changingFiles: self.model.changingFiles, deadline: self.model.deadline)
         guard ready || ProcessInfo.processInfo.systemUptime >= limit else { return }
         timer.invalidate()
         sender.reply(toApplicationShouldTerminate: ready)
@@ -156,8 +162,8 @@ enum LaunchPolicy {
       && current.deletingLastPathComponent().path == other.deletingLastPathComponent().path
   }
 
-  static func wait(busy: Bool, deadline: Date?, now: Date = Date()) -> Bool {
-    busy || (deadline ?? .distantPast) > now
+  static func wait(changingFiles: Bool, deadline: Date?, now: Date = Date()) -> Bool {
+    changingFiles || (deadline ?? .distantPast) > now
   }
 
   @MainActor static func closeOlderBuilds() -> [NSRunningApplication] {

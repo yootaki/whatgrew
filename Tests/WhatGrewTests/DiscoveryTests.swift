@@ -56,7 +56,8 @@ final class DiscoveryTests: XCTestCase {
       p.waitUntilExit()
       XCTAssertEqual(p.terminationStatus, 0)
     }
-    for repo in [home.appendingPathComponent("work/app"), base.appendingPathComponent("outside/app")] {
+    for repo in [home.appendingPathComponent("work/app"), home.appendingPathComponent(".hidden/app"),
+                 base.appendingPathComponent("outside/app")] {
       try fm.createDirectory(at: repo, withIntermediateDirectories: true)
       try git(repo,"init","-q")
       try "build/\n".write(to: repo.appendingPathComponent(".gitignore"), atomically: true, encoding: .utf8)
@@ -70,7 +71,8 @@ final class DiscoveryTests: XCTestCase {
     let future = Date().addingTimeInterval(90000)
     UserDefaults.standard.removeObject(forKey: key)
     XCTAssertTrue(try Discovery.scan(home: home, now: future).isEmpty)
-    UserDefaults.standard.set(["../outside","..","","development"], forKey: key)
+    try fm.createSymbolicLink(at: home.appendingPathComponent("linked"), withDestinationURL: base.appendingPathComponent("outside"))
+    UserDefaults.standard.set(["../outside","..","","development",".hidden","linked"], forKey: key)
     XCTAssertTrue(try Discovery.scan(home: home, now: future).isEmpty)
     UserDefaults.standard.set(["work"], forKey: key)
     XCTAssertEqual(try Discovery.scan(home: home, now: future).map(\.name), ["old · build"])
