@@ -308,6 +308,7 @@ extension DevelopmentCleanupTests {
     try await waitForMove(model)
     let list = ["list","devices","--json"]
     XCTAssertEqual(commands, [list, ["delete",id], list])
+    XCTAssertGreaterThan(try XCTUnwrap(model.free), 0)
     XCTAssertTrue(model.development.isEmpty)
     XCTAssertNil(model.deadline)
     XCTAssertTrue(fm.fileExists(atPath: item.url.path))

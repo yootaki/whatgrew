@@ -1,6 +1,6 @@
 import SwiftUI
 
-@main @MainActor final class WhatGrewApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
+@main @MainActor final class WhatGrewApp: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSWindowDelegate {
   private let model = Model()
   private var status: NSStatusItem!
   private let popover = NSPopover()
@@ -93,6 +93,7 @@ import SwiftUI
     if popover.isShown {
       popover.performClose(nil)
     } else {
+      model.refreshFreeSpace()
       popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
     }
   }
@@ -105,12 +106,17 @@ import SwiftUI
       panel.titlebarAppearsTransparent = true
       panel.title = "WhatGrew"
       panel.isReleasedWhenClosed = false
+      panel.delegate = self
       panel.center()
       window = panel
     }
     NSApp.activate(ignoringOtherApps: true)
     window?.makeKeyAndOrderFront(nil)
   }
+  func windowDidBecomeKey(_ notification: Notification) {
+    if notification.object as? NSWindow === window { model.refreshFreeSpace() }
+  }
+
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
     if status != nil { open() }
     return false

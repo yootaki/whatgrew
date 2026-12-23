@@ -4,7 +4,7 @@ func gb(_ bytes: Int64) -> String {
   String(format: "%.1f GB", Double(bytes) / 1e9)
 }
 func growth(_ delta: Int64?) -> String {
-  guard let delta else { return tr("計測中", "Scanning") }
+  guard let delta else { return tr("次回から表示", "From next scan") }
   if delta != 0 && delta.magnitude < 50_000_000 {
     let size = delta.magnitude < 1000 ? "\(delta.magnitude) B" : capacity(abs(delta))
     return (delta > 0 ? "+" : "−") + size

@@ -14,6 +14,7 @@ struct DevelopmentItem: Identifiable, Equatable {
   fileprivate let treeIdentity: Identity?
   fileprivate let lastUsed: Date?
   var id: String { url.path }
+  var displayPath: String { "~" + url.path.dropFirst(home.path.count) }
 
   var canTrash: Bool {
     kind != .simulator && !id.hasPrefix(home.appendingPathComponent(".claude/worktrees").path + "/")
@@ -30,14 +31,14 @@ enum Discovery {
   private static let fm = FileManager.default
 
   // 存在しない場所や条件に合わない項目は件数に含めない。
-  private static func record(_ error: Error, skipped: inout Int) {
+  private static func record(_ error: Error, at url: URL, skipped: inout [ScanSkip]) {
     if let error = error as? CocoaError,
       error.code != .fileReadNoSuchFile && error.code != .fileNoSuchFile {
-      skipped += 1
+      skipped.append(.folder(url.lastPathComponent, .unreadable))
     }
   }
 
-  private static func children(_ dir: URL, skipped: inout Int) -> [URL] {
+  private static func children(_ dir: URL, skipped: inout [ScanSkip]) -> [URL] {
     do {
       guard try directory(dir) else { return [] }
       var result = [URL]()
@@ -45,11 +46,11 @@ enum Discovery {
         let child = dir.appendingPathComponent(name)
         do {
           if try directory(child) { result.append(child) }
-        } catch { record(error, skipped: &skipped) }
+        } catch { record(error, at: child, skipped: &skipped) }
       }
       return result
     } catch {
-      record(error, skipped: &skipped)
+      record(error, at: dir, skipped: &skipped)
       return []
     }
   }
@@ -118,15 +119,11 @@ enum Discovery {
       treeIdentity: try tree.map(Identity.checked), lastUsed: lastUsed)
   }
 
-  private static func trees(home: URL, skipped: inout Int) -> [URL] {
+  private static func trees(home: URL, skipped: inout [ScanSkip]) -> [URL] {
     var roots = ["worktrees", ".codex/worktrees", ".t3/worktrees", ".claude/worktrees"].map {
       home.appendingPathComponent($0)
     }
-    // ホーム直下のフォルダ名だけを追加できる（defaults write … projectFolders -array 名前）。
-    let extra = (UserDefaults.standard.stringArray(forKey: "projectFolders") ?? []).filter {
-      !$0.isEmpty && !$0.contains("/") && !$0.hasPrefix(".")
-    }
-    for parent in Set(["development","dev"] + extra).sorted() {
+    for parent in (ProjectFolders.builtIn + ProjectFolders.additional()).sorted() {
       roots += children(home.appendingPathComponent(parent), skipped: &skipped).map {
         $0.appendingPathComponent(".claude/worktrees")
       }
@@ -140,7 +137,7 @@ enum Discovery {
           } else {
             result += children(group, skipped: &skipped)
           }
-        } catch { record(error, skipped: &skipped) }
+        } catch { record(error, at: group, skipped: &skipped) }
       }
     }
     return result
@@ -149,7 +146,7 @@ enum Discovery {
   private static let outputs = ["build",".dart_tool","ios/Pods","android/.gradle"]
 
   private static func builds(in tree: URL, home: URL, cutoff: Date, changes: DirectoryChanges,
-                             skipped: inout Int, matching target: URL? = nil) throws -> [DevelopmentItem] {
+                             skipped: inout [ScanSkip], matching target: URL? = nil) throws -> [DevelopmentItem] {
     guard try directory(tree), let info = try DiskUsage.node(tree), changes.old(tree, info, before: cutoff)
     else { return [] }
     var items = [DevelopmentItem]()
@@ -167,7 +164,7 @@ enum Discovery {
                                    url: url, home: home, cutoff: cutoff, tree: tree))
       } catch {
         if target != nil || error is CancellationError { throw error }
-        record(error, skipped: &skipped)
+        record(error, at: url, skipped: &skipped)
       }
     }
     return items
@@ -211,7 +208,7 @@ enum Discovery {
   static func revalidate(_ item: DevelopmentItem, home: URL, changes: DirectoryChanges = .init()) throws {
     guard item.home.path == home.path else { throw SafetyError.unsafe }
     let cutoff = Date().addingTimeInterval(-day)
-    var skipped = 0
+    var skipped = [ScanSkip]()
     let current: DevelopmentItem?
     switch item.kind {
     case .worktree:
@@ -238,30 +235,30 @@ enum Discovery {
 
   static func scan(home: URL = fm.homeDirectoryForCurrentUser, now: Date = Date(),
                    changes: DirectoryChanges = .init()) throws -> [DevelopmentItem] {
-    var skipped = 0
+    var skipped = [ScanSkip]()
     return try scan(home: home, now: now, changes: changes, skipped: &skipped)
   }
 
   static func scan(home: URL, now: Date = Date(), changes: DirectoryChanges = .init(),
-                   skipped: inout Int) throws -> [DevelopmentItem] {
+                   skipped: inout [ScanSkip]) throws -> [DevelopmentItem] {
     let cutoff = now.addingTimeInterval(-day)
     var items = [DevelopmentItem]()
     for tree in trees(home: home, skipped: &skipped) {
       try Task.checkCancellation()
       do {
         items += try builds(in: tree, home: home, cutoff: cutoff, changes: changes, skipped: &skipped)
-      } catch { record(error, skipped: &skipped) }
+      } catch { record(error, at: tree, skipped: &skipped) }
     }
     let dev = home.appendingPathComponent("Library/Developer")
     for project in children(dev.appendingPathComponent("Xcode/DerivedData"), skipped: &skipped) {
       try Task.checkCancellation()
       do { items.append(try xcode(project, home: home, cutoff: cutoff)) }
-      catch { record(error, skipped: &skipped) }
+      catch { record(error, at: project, skipped: &skipped) }
     }
     for device in children(dev.appendingPathComponent("CoreSimulator/Devices"), skipped: &skipped) {
       try Task.checkCancellation()
       do { items.append(try simulator(device, home: home, cutoff: cutoff)) }
-      catch { record(error, skipped: &skipped) }
+      catch { record(error, at: device, skipped: &skipped) }
     }
     try Task.checkCancellation()
     return items.sorted { $0.bytes > $1.bytes }

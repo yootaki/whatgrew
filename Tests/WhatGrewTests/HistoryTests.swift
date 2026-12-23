@@ -142,6 +142,32 @@ final class ScanTests: XCTestCase {
     }
   }
 
+  @MainActor func testSkippedReasonsAreLocalAndSpecific() async throws {
+    let link = home.appendingPathComponent("Library/Caches/pip")
+    try fm.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try fm.createSymbolicLink(at: link, withDestinationURL: cache)
+    let broken = home.appendingPathComponent(".npm/_cacache")
+    try fm.createDirectory(at: broken.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try fm.createSymbolicLink(at: broken, withDestinationURL: home.appendingPathComponent("missing"))
+    let model = Model()
+    model.display(try await scan())
+    XCTAssertEqual(model.skippedCount, 2)
+    XCTAssertTrue(model.skippedNotice.contains("npm"))
+    XCTAssertTrue(model.skippedNotice.contains("pip"))
+    XCTAssertTrue(model.skippedNotice.contains(tr("リンク", "link")))
+    XCTAssertFalse(model.skippedNotice.contains(tr("アクセス権", "permissions")))
+    try fm.setAttributes([.posixPermissions: 0o000], ofItemAtPath: cache.path)
+    defer { try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cache.path) }
+    model.display(try await scan())
+    XCTAssertEqual(model.skippedCount, 3)
+    XCTAssertTrue(model.skippedNotice.contains("uv"))
+    XCTAssertTrue(model.skippedNotice.contains(tr("読み取", "read")))
+    XCTAssertFalse(model.skippedNotice.contains(home.path))
+    let masked = Report.text(model.rows, masked: true, date: nil, free: nil)
+    XCTAssertFalse(masked.contains(home.path))
+    XCTAssertFalse(masked.contains(link.path))
+  }
+
   func testUnreadableDeviceMetadataCountsOnce() async throws {
     let device = home.appendingPathComponent("Library/Developer/CoreSimulator/Devices/" + UUID().uuidString)
     try fm.createDirectory(at: device, withIntermediateDirectories: true)

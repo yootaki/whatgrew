@@ -19,9 +19,12 @@ import UniformTypeIdentifiers
        "History is unavailable. Changes and the chart are hidden.")
   }
   @Published private(set) var skippedCount = 0
-  var skippedNotice: String { Self.scanNotice(skippedCount) }
-  private static func scanNotice(_ skippedCount: Int) -> String {
-    tr("\(skippedCount)件を表示できませんでした。再スキャンまたはアクセス権の確認をお試しください。", "Couldn’t scan \(skippedCount) \(skippedCount == 1 ? "item" : "items"). Scan again or check access permissions.")
+  @Published private(set) var skippedItems: [ScanSkip] = []
+  var skippedNotice: String { Self.scanNotice(skippedCount, skippedItems) }
+
+  private static func scanNotice(_ count: Int, _ items: [ScanSkip]) -> String {
+    let title = tr("\(count)件未計測", "Skipped: \(count)")
+    return ([title] + items.map(\.description)).joined(separator: "\n")
   }
   @Published private var messageText: (() -> String)?
   var notice: String { messageText?() ?? "" }
@@ -95,31 +98,66 @@ import UniformTypeIdentifiers
   var green: Int64 { rows.filter { $0.movable && !$0.practice }.reduce(0) { $0 + $1.bytes } }
   @Published private(set) var delta: Int64?
   var onUpdate: (() -> Void)?
+  @Published private(set) var scanFailed = false
+  var scanning: Bool { busy && !changingFiles }
+  var canScan: Bool { !busy && deadline == nil }
+  var scanHelp: String {
+    if deadline != nil {
+      return tr("元に戻せる間は再スキャンできません。", "Wait until the Undo period ends to scan again.")
+    }
+    return tr("再スキャン ⌘R", "Rescan ⌘R")
+  }
+
+  var growthText: String {
+    if scanning { return tr("計測中", "Scanning") }
+    if scanFailed { return tr("計測失敗", "Scan failed") }
+    return historyUnavailable ? "—" : growth(delta)
+  }
+
+  var bulkTitle: String {
+    guard step == 0 else { return tr("一括移動は練習後に使えます", "Bulk cleanup is available after practice") }
+    let targets = menuTargets
+    let size = capacity(targets.reduce(0) { $0 + $1.bytes })
+    return tr("再生成OK \(targets.count)件をゴミ箱へ（\(size)）",
+              "Trash \(targets.count) rebuildable \(targets.count == 1 ? "item" : "items") (\(size))")
+  }
+
+  func refreshFreeSpace() {
+    let volume = URL(fileURLWithPath: home.path)
+    free = try? volume.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity.map(Int64.init)
+  }
+
+  func scanDidFail() {
+    scanFailed = true
+    show(tr("計測に失敗しました。ルールと保存先を確認してください。", "Scan failed. Check the rules and storage location."))
+  }
+
   func scan() { refresh(force: true) }
   func refresh(force: Bool) {
-    guard !busy, deadline == nil else { return }
+    guard canScan else { return }
     busy = true
     Task {
       defer { busy = false }
       do {
         let result = try await history.scan(force: force, changes: directoryChanges)
-        free = try? FileManager.default.homeDirectoryForCurrentUser.resourceValues(forKeys: [
-          .volumeAvailableCapacityKey
-        ]).volumeAvailableCapacity.map(Int64.init)
+        refreshFreeSpace()
         display(result)
         feedback.weight(total)
-        if result.skipped > 0 {
-          let count = result.skipped
-          show(Self.scanNotice(count))
-        }
+        if result.skipped > 0 { show(Self.scanNotice(result.skipped, result.skippedItems)) }
         busy = false
         if !UserDefaults.standard.bool(forKey: "guided") && step == 0 { tutorial() }
         onUpdate?()
-      } catch { show(tr("計測に失敗しました。ルールと保存先を確認してください。", "Scan failed. Check the rules and storage location.")) }
+      } catch { scanDidFail() }
     }
   }
   func display(_ result: Snapshot) {
+    if scanFailed || notice == skippedNotice {
+      message?.cancel()
+      messageText = nil
+    }
+    scanFailed = false
     historyUnavailable = result.historyUnavailable
+    skippedItems = result.skippedItems
     skippedCount = result.skipped
     development = result.development
     trend = result.trend
@@ -141,9 +179,19 @@ import UniformTypeIdentifiers
       return a.id < b.id
     }
   }
-  private func show(_ text: @escaping @autoclosure () -> String) {
+  var announce: (String) -> Void = { AccessibilityNotification.Announcement($0).post() }
+  private var recentAnnouncements: [String: TimeInterval] = [:]
+
+  func show(_ text: @escaping @autoclosure () -> String) {
     message?.cancel()
     messageText = text
+    let now = ProcessInfo.processInfo.systemUptime
+    recentAnnouncements = recentAnnouncements.filter { now - $0.value < 2 }
+    let value = text()
+    if recentAnnouncements[value] == nil {
+      recentAnnouncements[value] = now
+      announce(value)
+    }
     message = Task {
       try? await Task.sleep(for: .seconds(5))
       if !Task.isCancelled { messageText = nil }
@@ -372,6 +420,7 @@ import UniformTypeIdentifiers
         try await Task.detached { [simulators, home] in
           try simulators.delete(item, home: home)
         }.value
+        refreshFreeSpace()
         development.removeAll { $0.id == item.id }
         agentPlan = nil
         show(tr("シミュレータを削除しました。", "Simulator deleted."))

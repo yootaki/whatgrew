@@ -10,6 +10,30 @@ struct Sample: Identifiable {
   let ticket: Ticket?
 }
 
+enum ScanSkip {
+  enum Reason {
+    case link, unreadable, outdated
+
+    var description: String {
+      switch self {
+      case .link: tr("シンボリックリンクのため対象外", "Excluded symbolic link")
+      case .unreadable: tr("読み取れません。アクセス権を確認してください", "Couldn’t read. Check permissions")
+      case .outdated: tr("前回の計測値を使えません。再スキャンしてください", "Previous size unavailable. Scan again")
+      }
+    }
+  }
+
+  case rule(Rule, Reason)
+  case folder(String, Reason)
+
+  var description: String {
+    switch self {
+    case .rule(let rule, let reason): "\(rule.localized.name) · \(reason.description)"
+    case .folder(let name, let reason): "\(name) · \(reason.description)"
+    }
+  }
+}
+
 struct Snapshot {
   let date: Date
   let rows: [Sample]
@@ -18,6 +42,7 @@ struct Snapshot {
   var trend: [TrendPoint] = []
   var development: [DevelopmentItem] = []
   var historyUnavailable = false
+  var skippedItems: [ScanSkip] = []
 }
 
 actor History {
@@ -35,6 +60,12 @@ actor History {
     return current
   }
 
+  // リンク先が消えていると resolvingSymlinksInPath だけでは区別できない。
+  private func isLink(_ url: URL) -> Bool {
+    if let info = try? DiskUsage.node(url), info.st_mode & S_IFMT == S_IFLNK { return true }
+    return url.resolvingSymlinksInPath().path != url.path
+  }
+
   private func open(_ support: URL?) throws -> Measurements {
     let support = try support ?? FileManager.default.url(
       for: .applicationSupportDirectory, in: .userDomainMask,
@@ -50,12 +81,14 @@ actor History {
   func scan(force: Bool, changes: DirectoryChanges = .init(),
             home: URL = FileManager.default.homeDirectoryForCurrentUser, support: URL? = nil) async throws -> Snapshot {
     let now = Date().timeIntervalSince1970
-    var skipped = 0
+    var skipped = [ScanSkip]()
     var rules = try Rule.load()
+    let root = home.appendingPathComponent(".gradle/caches")
     do {
-      let root = home.appendingPathComponent(".gradle/caches")
       rules += try Rule.gradleRules(in: root)
-    } catch { skipped += 1 }
+    } catch {
+      skipped.append(.folder("Gradle", isLink(root) ? .link : .unreadable))
+    }
     try Rule.validate(rules)
     let db = try? open(support)
     var result: Snapshot
@@ -69,12 +102,13 @@ actor History {
       result = try snapshot(rules, home: home, db: nil, time: now, cached: nil,
                             changes: changes, skipped: skipped)
     }
-    result.development = try Discovery.scan(home: home, changes: changes, skipped: &result.skipped)
+    result.development = try Discovery.scan(home: home, changes: changes, skipped: &result.skippedItems)
+    result.skipped = result.skippedItems.count
     return result
   }
 
   private func snapshot(_ rules: [Rule], home: URL, db: Measurements?, time: Double, cached: Double?,
-                        changes: DirectoryChanges, skipped: Int) throws -> Snapshot {
+                        changes: DirectoryChanges, skipped: [ScanSkip]) throws -> Snapshot {
     var rows: [Sample] = []
     var readings: [String: Int64] = [:]
     var skipped = skipped
@@ -90,34 +124,39 @@ actor History {
           return Sample(rule: row.rule, bytes: row.bytes, delta: try db.delta(row.id, bytes: bytes, at: time),
                         ticket: row.ticket)
         }
-        return Snapshot(date: date, rows: compared, skipped: skipped,
-          totalDelta: try db.totalDelta(rules.map(\.id), at: time), trend: try db.trend(keys, at: time))
+        return Snapshot(date: date, rows: compared, skipped: skipped.count,
+          totalDelta: try db.totalDelta(rules.map(\.id), at: time), trend: try db.trend(keys, at: time),
+          skippedItems: skipped)
       } catch {
         if cached != nil { throw error }
       }
     }
     // 保存や比較に失敗しても完了した走査をやり直さず、実測値だけを表示する。
-    return Snapshot(date: date, rows: rows, skipped: skipped, totalDelta: nil, historyUnavailable: true)
+    return Snapshot(date: date, rows: rows, skipped: skipped.count, totalDelta: nil,
+                    historyUnavailable: true, skippedItems: skipped)
   }
 
   private func collect(_ rules: [Rule], home: URL, db: Measurements?, time: Double, cached: Double?,
                        changes: DirectoryChanges, rows: inout [Sample],
-                       readings: inout [String: Int64], skipped: inout Int) throws {
+                       readings: inout [String: Int64], skipped: inout [ScanSkip]) throws {
     for rule in rules {
       try Task.checkCancellation()
       let url = rule.url(in: home)
-      guard url.resolvingSymlinksInPath().path == url.path else {
-        skipped += 1
+      guard !isLink(url) else {
+        skipped.append(.rule(rule, .link))
         continue
       }
       var ticket = rule.risk == .green && url.path == rule.url.path ? try? Ticket.capture(rule) : nil
       let bytes: Int64
       if let cached, let db {
         guard let value = try db.value(rule.id, at: cached) else {
-          skipped += 1
+          skipped.append(.rule(rule, .outdated))
           continue
         }
-        guard let node = try? DiskUsage.node(url) else {
+        let current: stat?
+        do { current = try DiskUsage.node(url) }
+        catch { skipped.append(.rule(rule, .unreadable)); continue }
+        guard let node = current else {
           if value == 0 { readings[rule.id] = 0 }
           continue
         }
@@ -125,7 +164,7 @@ actor History {
         guard try db.value("inode/" + rule.id, at: cached) == Int64(bitPattern: node.st_ino),
           try db.value("device/" + rule.id, at: cached) == Int64(node.st_dev)
         else {
-          skipped += 1
+          skipped.append(.rule(rule, .outdated))
           continue
         }
         if try db.value("blocked/" + rule.id, at: cached) != 0 { ticket = nil }
@@ -138,7 +177,7 @@ actor History {
           bytes = value
         } catch {
           try Task.checkCancellation()
-          skipped += 1
+          skipped.append(.rule(rule, .unreadable))
           continue
         }
       }
