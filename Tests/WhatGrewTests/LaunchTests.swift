@@ -51,7 +51,7 @@ extension LaunchTests {
 
   @MainActor func testDoubleUndoAndQuitDuringRestore() async throws {
     let (model, file) = try await movedPractice()
-    defer { try? file.finish() }
+    defer { file.discard() }
     var second: Task<Void, Never>?
     var states = [Bool]()
     let observation = model.$busy.dropFirst().sink { busy in
@@ -75,7 +75,7 @@ extension LaunchTests {
   @MainActor func testExpiredUndoDoesNotRestore() async throws {
     var time = Date()
     let (model, file) = try await movedPractice(now: { time })
-    defer { try? file.finish() }
+    defer { file.discard() }
     time = try XCTUnwrap(model.deadline)
     await model.undo()
     XCTAssertFalse(FileManager.default.fileExists(atPath: file.url.path))

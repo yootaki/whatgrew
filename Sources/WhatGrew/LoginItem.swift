@@ -34,7 +34,9 @@ final class LoginItem: ObservableObject {
     case .requiresApproval:
       return tr("承認待ちです。システム設定のログイン項目でWhatGrewを許可してください。",
                 "Approval needed. Allow WhatGrew in Login Items in System Settings.")
+    // 一度も登録していないアプリにも返るので、変更に失敗するまでは「オフ」として扱う。
     case .notFound:
+      guard failure == current else { return nil }
       return tr("アプリが見つかりません。アプリケーションフォルダから起動し直してください。",
                 "App not found. Open WhatGrew from Applications and try again.")
     case .enabled, .notRegistered:
@@ -51,7 +53,7 @@ final class LoginItem: ObservableObject {
     let current = status()
     switch current {
     case .requiresApproval: return tr("システム設定で承認待ち", "Approval needed")
-    case .notFound: return tr("アプリが見つかりません", "App not found")
+    case .notFound: return failure == current ? tr("アプリが見つかりません", "App not found") : nil
     case .enabled, .notRegistered:
       return failure == current ? tr("起動設定の変更に失敗", "Couldn’t change setting") : nil
     @unknown default: return tr("起動設定を取得できません", "Setting unavailable")
@@ -66,7 +68,7 @@ final class LoginItem: ObservableObject {
 
   func setEnabled(_ value: Bool) {
     let current = status()
-    guard current == .enabled || current == .notRegistered else { openSettings(); return }
+    guard [.enabled, .notRegistered, .notFound].contains(current) else { openSettings(); return }
     guard value != (current == .enabled) else { return }
     do {
       if value { try register() } else { try unregister() }

@@ -65,7 +65,7 @@ final class AppearanceTests: XCTestCase {
     XCTAssertEqual(fallback.rows.first?.risk, .red)
     try capture(Popover(model: model) {}, name: "protected", dark: true, width: 320)
     let practice = try Practice.create()
-    defer { try? practice.finish() }
+    defer { practice.discard() }
     let items = model.rows + [Row(dummy: practice), Row(try sample("pip", 10_000, 100))]
     XCTAssertEqual(Popover.ranked(items, byGrowth: true).rows.map(\.id), ["pip"])
     XCTAssertFalse(Popover.ranked([Row(samples[1])], byGrowth: true).byGrowth)
@@ -86,7 +86,7 @@ final class AppearanceTests: XCTestCase {
     let model = Model()
     let rules = try Rule.load()
     let fixture = try Practice.create()
-    defer { try? fixture.finish() }
+    defer { fixture.discard() }
     let entries: [(String, Int64, Int64)] = [
       ("xcode", 4_800, 2_400), ("uv", 2_300, 1_300), ("npm", 600, 300),
       ("ollama", 3_500, 700), ("codex", 700, 500), ("cursor", 500, 0), ("ssh", 1, 0),
@@ -141,7 +141,7 @@ final class AppearanceTests: XCTestCase {
 
   @MainActor func testReopenedMenuKeepsUndoUntilOriginalDeadline() async throws {
     let file = try Practice.create()
-    defer { try? file.finish() }
+    defer { file.discard() }
     let model = Model()
     let rules = try Rule.load()
     let samples = try ["uv", "ollama", "codex", "ssh"].map { id in
@@ -191,7 +191,7 @@ extension AppearanceTests {
     let model = Model()
     model.announce = { _ in }
     let fixture = try Practice.create()
-    defer { try? fixture.finish() }
+    defer { fixture.discard() }
     let rules = try Rule.load()
     func rule(_ id: String) throws -> Rule { try XCTUnwrap(rules.first { $0.id == id }) }
     let samples = try ["xcode", "npm", "ollama"].map { id in
@@ -223,7 +223,7 @@ extension AppearanceTests {
     fresh.step = 1
     try capture(MainView(model: fresh), name: "practice", dark: false, width: 760)
     let other = try Practice.create()
-    defer { try? other.finish() }
+    defer { other.discard() }
     let single = Sample(rule: try rule("pip"), bytes: 250_000_000, delta: nil, ticket: other.ticket)
     let moving = Model()
     moving.announce = { _ in }

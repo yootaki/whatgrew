@@ -267,9 +267,9 @@ import UniformTypeIdentifiers
     else { return }
     move([row])
   }
-  func trashAll() {
+  func trashAll(_ displayed: [Row]? = nil) {
     guard step == 0 else { return }
-    move(menuTargets)
+    moveFromMenu(displayed ?? menuTargets)
   }
 
   var menuTargets: [Row] {
@@ -524,7 +524,7 @@ import UniformTypeIdentifiers
     let delay = max(0, until.timeIntervalSince(now()))
     Task { [weak self] in
       try? await Task.sleep(for: .seconds(delay))
-      self?.checkExpiry()
+      self?.checkExpiry(through: until)
     }
   }
 
@@ -567,9 +567,10 @@ import UniformTypeIdentifiers
     return messages.joined(separator: "\n")
   }
 
-  private func expire() {
+  // 実時間で待ち終えた期限は、途中で時計が戻っていても過ぎたものとして扱う。
+  private func expire(through elapsed: Date = .distantPast) {
     guard pausedAt == nil else { return }
-    let time = now()
+    let time = max(now(), elapsed)
     for group in undoStack where group.until <= time && group.moved.contains(where: { !$0.practice }) {
       rescanPending = true
     }
@@ -577,8 +578,8 @@ import UniformTypeIdentifiers
     deadline = undoStack.last?.until
   }
 
-  func checkExpiry() {
-    expire()
+  func checkExpiry(through elapsed: Date = .distantPast) {
+    expire(through: elapsed)
     startRescanIfReady()
   }
 

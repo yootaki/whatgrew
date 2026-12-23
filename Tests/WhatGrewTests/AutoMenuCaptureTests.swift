@@ -6,9 +6,9 @@ import XCTest
 final class AutoMenuCaptureTests: XCTestCase {
   @MainActor func testMenuWithSimulatedLogin() throws {
     guard let output = ProcessInfo.processInfo.environment["WHATGREW_TEST_OUTPUT"],
-      #available(macOS 14.4, *) else { return }
+      #available(macOS 14.4, *) else { throw XCTSkip("Menu capture is opt-in") }
     _ = NSApplication.shared
-    var status = SMAppService.Status.notRegistered
+    var status = SMAppService.Status.notFound
     var opened = false
     let login = LoginItem(status: { status }, register: { status = .requiresApproval },
       unregister: { status = .notRegistered }, openSettings: { opened = true })
@@ -19,7 +19,7 @@ final class AutoMenuCaptureTests: XCTestCase {
     defer { model.setTerminating(true) }
     model.announce = { _ in }
     let fixture = try Practice.create()
-    defer { try? fixture.finish() }
+    defer { fixture.discard() }
     let rules = try Rule.load()
     let items: [(String, Int64)] = [("xcode", 2_300_000_000), ("npm", 870_000_000),
       ("uv", 650_000_000), ("pip", 330_000_000), ("ollama", 1_400_000_000)]

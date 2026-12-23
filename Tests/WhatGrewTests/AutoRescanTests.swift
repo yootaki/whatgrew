@@ -43,9 +43,9 @@ import XCTest
 
   func testLastDeadlineOnlyAndStableOrder() async throws {
     let a = try Practice.create(), b = try Practice.create()
-    defer { try? a.finish(); try? b.finish() }
+    defer { a.discard(); b.discard() }
     let file = try Practice.create()
-    defer { try? file.finish() }
+    defer { file.discard() }
     let model = fixture(movable: file)
     model.rows = try [sample("yarn", 2, a), sample("npx", 1, b), sample("uv", 100, file),
                       sample("npm", 50, file)].map(Row.init)
@@ -75,7 +75,7 @@ import XCTest
 
   func testPracticeUndoAndFailedMoveDoNotSchedule() async throws {
     let file = try Practice.create()
-    defer { try? file.finish() }
+    defer { file.discard() }
     let model = fixture()
     model.rows = [Row(try sample("uv", 20, file))]
     model.trashAll()
@@ -97,7 +97,7 @@ import XCTest
 
   func testMoveWaitsForCancelledScanAndRejectsConcurrentActions() async throws {
     let file = try Practice.create()
-    defer { try? file.finish() }
+    defer { file.discard() }
     let model = fixture(pause: true)
     model.rows = [Row(try sample("uv", 20, file))]
     model.requestRescan()
@@ -129,7 +129,7 @@ import XCTest
 
   func testReviewAndTutorialDeferRescanUntilDismissed() async throws {
     let file = try Practice.create()
-    defer { try? file.finish() }
+    defer { file.discard() }
     let model = fixture(pause: true)
     model.date = instant
     model.rows = [Row(try sample("uv", 20, file))]
@@ -182,7 +182,7 @@ import XCTest
 extension AutoRescanTests {
   func testManualScanTakesOverAndSortsNormally() async throws {
     let file = try Practice.create()
-    defer { try? file.finish() }
+    defer { file.discard() }
     let model = fixture(pause: true, movable: file)
     model.rows = try [sample("uv", 100, file), sample("npm", 50, file)].map(Row.init)
     model.requestRescan()
@@ -204,7 +204,7 @@ extension AutoRescanTests {
 
   func testPlanExpiryWithoutReviewResumesAndNewPlanIsProtected() async throws {
     let file = try Practice.create()
-    defer { try? file.finish() }
+    defer { file.discard() }
     let model = fixture()
     model.rows = [Row(try sample("uv", 20, file))]
     model.date = instant
@@ -223,9 +223,63 @@ extension AutoRescanTests {
     XCTAssertEqual(updates, 1)
   }
 
+  func testElapsedDeadlineEndsEvenIfClockWentBack() async throws {
+    let file = try Practice.create()
+    defer { file.discard() }
+    let model = fixture()
+    model.rows = [Row(try sample("uv", 20, file))]
+    model.trashAll()
+    try await settle(model)
+    let deadline = try XCTUnwrap(model.deadline)
+    instant.addTimeInterval(-3600)
+    model.checkExpiry()
+    XCTAssertEqual(model.deadline, deadline)
+    model.checkExpiry(through: deadline)
+    XCTAssertNil(model.deadline)
+    try await settle(model)
+    XCTAssertEqual(requests, [true])
+  }
+
+  func testBulkMoveRejectsItemsThatChangedAfterDisplay() async throws {
+    let a = try Practice.create(), b = try Practice.create()
+    defer { a.discard(); b.discard() }
+    let model = fixture()
+    model.rows = [Row(try sample("uv", 20, a))]
+    let displayed = model.menuTargets
+    model.rows = try [sample("uv", 20, a), sample("npm", 5, b)].map(Row.init)
+    model.rows[0] = Row(try sample("uv", 30, a))
+    model.trashAll(displayed)
+    XCTAssertFalse(model.busy)
+    XCTAssertTrue(FileManager.default.fileExists(atPath: a.url.path))
+    let ticket = displayed[0].ticket
+    XCTAssertFalse(MainView.selectionReplaced(model.rows, selected: "uv", ticket: ticket))
+    XCTAssertFalse(MainView.selectionReplaced([], selected: "uv", ticket: ticket))
+    XCTAssertTrue(MainView.selectionReplaced([Row(try sample("uv", 20, b))], selected: "uv", ticket: ticket))
+  }
+
+  func testCachedResultKeepsPendingRescan() async throws {
+    var cached = true
+    let model = Model(scanner: { force, _ in
+      self.requests.append(force)
+      return Snapshot(date: self.instant, rows: [], skipped: 0, totalDelta: 0, fromCache: cached && !force)
+    })
+    model.announce = { _ in }
+    model.step = 1
+    model.requestRescan()
+    model.refresh(force: false)
+    try await settle(model)
+    XCTAssertEqual(requests, [false])
+    XCTAssertTrue(model.rescanPending)
+    cached = false
+    model.refresh(force: false)
+    try await settle(model)
+    XCTAssertFalse(model.rescanPending)
+    XCTAssertEqual(requests, [false, false])
+  }
+
   func testPartialRestoreOnlyRemeasuresUnrestoredEntries() async throws {
     let a = try Practice.create(), b = try Practice.create()
-    defer { try? a.finish(); try? b.finish() }
+    defer { a.discard(); b.discard() }
     let model = fixture()
     model.rows = try [sample("uv", 100, a), sample("npm", 50, b)].map(Row.init)
     model.trashAll()
@@ -256,7 +310,7 @@ extension AutoRescanTests {
       .write(to: device.appendingPathComponent("device.plist"))
     let item = try XCTUnwrap(Discovery.scan(home: home).first)
     let file = try Practice.create()
-    defer { try? file.finish() }
+    defer { file.discard() }
     var deleted = false
     var allow = false
     var calls = 0

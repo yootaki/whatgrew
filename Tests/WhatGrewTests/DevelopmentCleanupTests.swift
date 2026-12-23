@@ -443,7 +443,7 @@ extension DevelopmentCleanupTests {
   // 配布版の作業フォルダは「/」なので、練習用ファイルは一時フォルダに置く。
   func testPracticeFileDoesNotDependOnWorkingDirectory() throws {
     let file = try Practice.create()
-    defer { try? file.finish() }
+    defer { file.discard() }
     XCTAssertEqual(file.url.deletingLastPathComponent().path, fm.temporaryDirectory.resolvingSymlinksInPath().path)
   }
 

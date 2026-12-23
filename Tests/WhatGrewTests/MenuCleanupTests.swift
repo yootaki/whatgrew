@@ -16,7 +16,7 @@ final class MenuCleanupTests: XCTestCase {
 
   @MainActor func testMenuUsesOnlyShownGreenItemsAndSharesUndo() async throws {
     let first = try Practice.create(), second = try Practice.create()
-    defer { try? first.finish(); try? second.finish() }
+    defer { first.discard(); second.discard() }
     let model = Model()
     let uv = try row("uv", first)
     let npm = try row("npm", second)
@@ -71,7 +71,7 @@ final class MenuCleanupTests: XCTestCase {
 
   @MainActor func testMenuRejectsChangedTargetsAndSeparatesTutorial() async throws {
     let a = try Practice.create(), b = try Practice.create()
-    defer { try? a.finish(); try? b.finish() }
+    defer { a.discard(); b.discard() }
     let model = Model()
     let old = try row("uv", a)
     let current = try row("uv", b)
@@ -106,7 +106,7 @@ final class MenuCleanupTests: XCTestCase {
 
   @MainActor func testRealLessonRequiresExplicitIndividualSelection() async throws {
     let a = try Practice.create(), b = try Practice.create()
-    defer { try? a.finish(); try? b.finish() }
+    defer { a.discard(); b.discard() }
     let model = Model()
     let uv = try row("uv", a), npm = try row("npm", b)
     model.rows = [uv, npm]
@@ -129,7 +129,7 @@ final class MenuCleanupTests: XCTestCase {
 
   @MainActor func testMenuPartialFailureRetainsFailedRowAndUndo() async throws {
     let a = try Practice.create(), b = try Practice.create()
-    defer { try? a.finish(); try? b.finish() }
+    defer { a.discard(); b.discard() }
     let model = Model()
     model.rows = try [row("uv", a), row("npm", b)]
     try b.finish()
@@ -148,7 +148,7 @@ final class MenuCleanupTests: XCTestCase {
 extension MenuCleanupTests {
   @MainActor func testLargestCacheFirstAndNewTargetsStayLocal() throws {
     let file = try Practice.create()
-    defer { try? file.finish() }
+    defer { file.discard() }
     let rules = try Rule.load()
     let model = Model()
     let samples = try ["npm", "npx"].enumerated().map { index, id in

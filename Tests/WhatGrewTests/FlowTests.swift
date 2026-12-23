@@ -7,7 +7,7 @@ final class FlowTests: XCTestCase {
   func testMissingAndCachedTotal() throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-    defer { try? FileManager.default.trashItem(at: folder, resultingItemURL: nil) }
+    defer { try? FileManager.default.removeItem(at: folder) }
     let url = folder.appendingPathComponent("history")
     let db = try Measurements(url)
     try db.save(["gone": 10, "live": 2, "unknown": 7], at: 10)
@@ -19,7 +19,11 @@ final class FlowTests: XCTestCase {
   }
 
   @MainActor func testPracticeFlow() async throws {
-    let model = Model()
+    var scans = 0
+    let model = Model(scanner: { _, _ in
+      scans += 1
+      throw CancellationError()
+    })
     model.tutorial()
     defer { model.skip() }
     let row = try XCTUnwrap(model.rows.first)
@@ -30,6 +34,7 @@ final class FlowTests: XCTestCase {
     XCTAssertTrue(model.notice.contains("MB"))
     model.scan()
     XCTAssertFalse(model.busy)
+    XCTAssertEqual(scans, 0)
     await model.undo()
     XCTAssertNil(model.deadline)
     XCTAssertEqual(model.step, 2)

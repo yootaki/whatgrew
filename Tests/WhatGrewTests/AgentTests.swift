@@ -37,7 +37,7 @@ final class AgentTests: XCTestCase {
 
   @MainActor func testPlanContainsOnlyEligibleMetadata() throws {
     let file = try Practice.create()
-    defer { try? file.finish() }
+    defer { file.discard() }
     let model = try fixture(file)
     let plan = try XCTUnwrap(model.dailyPlan(now: now).plan)
     XCTAssertEqual(plan.items.map(\.id), ["uv", "npm"])
@@ -60,7 +60,7 @@ final class AgentTests: XCTestCase {
 
   @MainActor func testWebReplyOnlyPreviewsOneValidSelection() throws {
     let file = try Practice.create()
-    defer { try? file.finish() }
+    defer { file.discard() }
     let model = try fixture(file)
     let plan = try XCTUnwrap(model.dailyPlan(now: now).plan)
     let marker = "WHATGREW1 \(plan.id.uuidString)"
@@ -87,7 +87,7 @@ final class AgentTests: XCTestCase {
 
   @MainActor func testPromptAndParserUseTheSameAppMarker() throws {
     let file = try Practice.create()
-    defer { try? file.finish() }
+    defer { file.discard() }
     let model = try fixture(file)
     let plan = try XCTUnwrap(model.dailyPlan(now: now).plan)
     let format = try XCTUnwrap(plan.prompt.split(separator: "\n").first { $0.hasSuffix(tr("<選んだID>", "<selected IDs>")) })
@@ -107,7 +107,7 @@ final class AgentTests: XCTestCase {
 
   @MainActor func testRenewalAndMarkdownSelection() throws {
     let file = try Practice.create()
-    defer { try? file.finish() }
+    defer { file.discard() }
     let model = try fixture(file)
     let original = try XCTUnwrap(model.dailyPlan(now: now).plan)
     XCTAssertEqual(model.dailyPlan(now: now.addingTimeInterval(300)).plan?.id, original.id)
@@ -125,7 +125,7 @@ final class AgentTests: XCTestCase {
 
   @MainActor func testThreeItemReviewRejectsDoubleClick() throws {
     let file = try Practice.create()
-    defer { try? file.finish() }
+    defer { file.discard() }
     let model = try fixture(file)
     let pip = try XCTUnwrap(try Rule.load().first { $0.id == "pip" })
     model.rows.removeAll { $0.id == "pip" }
@@ -142,7 +142,7 @@ final class AgentTests: XCTestCase {
 
   @MainActor func testExpiredOrChangedPlansCannotBecomeActions() throws {
     let file = try Practice.create()
-    defer { try? file.finish() }
+    defer { file.discard() }
     let model = try fixture(file)
     let plan = try XCTUnwrap(model.dailyPlan(now: now).plan)
     for invalid in [["uv","codex"], ["ssh"], ["xcode"], ["pip"], ["uv","uv"], [], ["practice"]] {
@@ -168,7 +168,7 @@ final class AgentTests: XCTestCase {
 
   @MainActor func testChangeAfterPreviewBlocksApproval() throws {
     let file = try Practice.create()
-    defer { try? file.finish() }
+    defer { file.discard() }
     let model = try fixture(file)
     let plan = try XCTUnwrap(model.dailyPlan(now: now).plan)
     XCTAssertEqual(model.presentReview(plan.id, ids: ["uv"], now: now), .reviewing)
@@ -182,7 +182,7 @@ final class AgentTests: XCTestCase {
 
   @MainActor func testStaleTutorialAndBusy() throws {
     let file = try Practice.create()
-    defer { try? file.finish() }
+    defer { file.discard() }
     let model = try fixture(file)
     XCTAssertEqual(model.dailyPlan(now: now.addingTimeInterval(86_400)).status, .stale)
     XCTAssertEqual(model.dailyPlan(now: now.addingTimeInterval(-1)).status, .stale)
@@ -204,7 +204,7 @@ final class AgentTests: XCTestCase {
 
   @MainActor func testReviewNeedsExplicitApprovalIsSingleUseAndSharesUndo() async throws {
     let a = try Practice.create(), b = try Practice.create()
-    defer { try? a.finish(); try? b.finish() }
+    defer { a.discard(); b.discard() }
     let model = try fixture(a)
     let other = try fixture(b)
     model.rows = [try XCTUnwrap(model.rows.first { $0.id == "uv" }),

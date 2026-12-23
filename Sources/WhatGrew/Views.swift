@@ -63,6 +63,7 @@ struct MainView: View {
     }
     @State private var showingDevelopment = false
     @State private var selected: String?
+    @State private var selectedTicket: Ticket?
     @State private var hovered: String?
     @State private var highlighted: Risk?
     @State private var expanded: Set<String> = []
@@ -308,7 +309,13 @@ struct MainView: View {
                 else if canTrash(row) { model.trash(row) }
                 return .handled
             }
-            .onChange(of: selected) { _, id in if let id { proxy.scrollTo(id) } }
+            .onChange(of: selected) { _, id in
+                selectedTicket = model.rows.first { $0.id == id }?.ticket
+                if let id { proxy.scrollTo(id) }
+            }
+            .onChange(of: model.rows.map(\.ticket)) { _, _ in
+                if Self.selectionReplaced(model.rows, selected: selected, ticket: selectedTicket) { selected = nil }
+            }
             .overlay {
                 if visible.isEmpty {
                     if model.scanning { ProgressView(tr("容量を計測中…", "Scanning…")) }
@@ -430,6 +437,11 @@ struct MainView: View {
         return rows.first { $0.id == selected }
     }
 
+    // 計測し直して同じ項目の実体が変わっていたら、前の選択を引き継がない。
+    static func selectionReplaced(_ rows: [Row], selected: String?, ticket: Ticket?) -> Bool {
+        rows.first { $0.id == selected }.map { $0.ticket != ticket } ?? false
+    }
+
     private func move(_ direction: Int) {
         guard !model.rows.isEmpty else { return }
         let end = model.rows.count - 1
@@ -442,12 +454,13 @@ struct MainView: View {
     }
 
     private var actions: some View {
-        HStack {
-            Button(action: model.trashAll) {
+        let targets = model.menuTargets
+        return HStack {
+            Button { model.trashAll(targets) } label: {
                 Label(model.bulkTitle, systemImage: "trash")
             }
             .buttonStyle(ActionStyle(primary: true))
-            .disabled(model.busy || model.step != 0 || model.menuTargets.isEmpty)
+            .disabled(model.busy || model.step != 0 || targets.isEmpty)
             Spacer()
             Button { model.copy() } label: {
                 Label(tr("AIログをコピー（実パス付き）", "Copy AI log with full paths"), systemImage: "doc.on.doc")

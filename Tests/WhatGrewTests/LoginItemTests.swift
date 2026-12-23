@@ -28,8 +28,31 @@ import XCTest
     login.setEnabled(false)
     XCTAssertFalse(login.enabled)
     XCTAssertEqual(actions, ["on", "settings", "off"])
-    status = .notFound
+  }
+
+  // macOSは、一度も登録していないアプリに `.notRegistered` ではなく `.notFound` を返す。
+  func testNeverRegisteredAppStartsOffAndCanBeTurnedOn() {
+    var status = SMAppService.Status.notFound
+    var actions = [String]()
+    var fails = true
+    let login = LoginItem(status: { status }, register: {
+      actions.append("on")
+      if fails { throw SafetyError.unsafe }
+      status = .enabled
+    }, unregister: { actions.append("off") }, openSettings: { actions.append("settings") })
+    XCTAssertFalse(login.enabled)
+    XCTAssertNil(login.notice)
+    XCTAssertNil(login.menuHint)
+    login.setEnabled(false)
+    XCTAssertTrue(actions.isEmpty)
+    login.setEnabled(true)
     XCTAssertNotNil(login.notice)
+    XCTAssertNotNil(login.menuHint)
+    fails = false
+    login.setEnabled(true)
+    XCTAssertEqual(actions, ["on", "on"])
+    XCTAssertTrue(login.enabled)
+    XCTAssertNil(login.notice)
   }
 
   func testFailedToggleKeepsOSValueAndOffersSettings() {
