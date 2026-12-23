@@ -5,7 +5,7 @@ import XCTest
 final class SafetyTests: XCTestCase {
   func testRules() throws {
     let rules = try Rule.load()
-    XCTAssertEqual(rules.count, 18)
+    XCTAssertEqual(rules.count, 19)
     XCTAssertEqual(Set(rules.map(\.risk)), [.green, .yellow, .red])
     for rule in rules where rule.risk != .green {
       XCTAssertThrowsError(try Ticket.capture(rule))
@@ -59,5 +59,77 @@ extension SafetyTests {
     XCTAssertNoThrow(try Ticket.checkIdle(root))
     try Data([2]).write(to: root.appendingPathComponent(".env"))
     XCTAssertThrowsError(try Ticket.inspectContents(root))
+  }
+}
+
+extension SafetyTests {
+  func testAdditionalCacheBoundaries() throws {
+    let rules = try Rule.load()
+    XCTAssertTrue(rules.contains { $0.id == "npx" && $0.path == "~/.npm/_npx" && $0.risk == .green })
+    let rule = try XCTUnwrap(Rule.gradle("8.14.6"))
+    XCTAssertEqual(rule.path, "~/.gradle/caches/8.14.6/transforms")
+    XCTAssertNoThrow(try Rule.validate([rule]))
+    for version in ["", ".", "..", "8", "8..1", "8.1/../9", "8.1-beta", "8.1\n"] {
+      XCTAssertNil(Rule.gradle(version))
+    }
+    XCTAssertThrowsError(try Rule.validate([Rule(id: rule.id, name: rule.name,
+      path: "~/.gradle/caches/8.14.6", reason: "a", impact: "b", command: "", risk: .green)]))
+  }
+
+  func testScanDetectsProtectedEntriesWithoutDroppingSize() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try Data(repeating: 1, count: 8192).write(to: root.appendingPathComponent("cache"))
+    XCTAssertFalse(try XCTUnwrap(DiskUsage.inspect(root)).protected)
+    try FileManager.default.createDirectory(at: root.appendingPathComponent(".Git"), withIntermediateDirectories: false)
+    let result = try XCTUnwrap(DiskUsage.inspect(root))
+    XCTAssertTrue(result.protected)
+    XCTAssertGreaterThan(result.bytes, 0)
+  }
+}
+
+extension SafetyTests {
+  func testBlockedCacheIsReviewOnly() throws {
+    let rule = try XCTUnwrap(Rule.load().first { $0.id == "xcode" })
+    let row = Row(Sample(rule: rule, bytes: 2048, delta: nil, ticket: nil))
+    XCTAssertFalse(row.movable)
+    XCTAssertEqual(row.risk, .yellow)
+    XCTAssertEqual(Breakdown(rows: [row], moved: 0).regenerable, 0)
+    XCTAssertEqual(Breakdown(rows: [row], moved: 0).review, 2048)
+  }
+}
+
+extension SafetyTests {
+  func testGradleDiscoveryIgnoresLinkedVersion() throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+    defer { try? fm.removeItem(at: root) }
+    try fm.createDirectory(at: root.appendingPathComponent("8.1/transforms"), withIntermediateDirectories: true)
+    try fm.createSymbolicLink(at: root.appendingPathComponent("8.2"), withDestinationURL: root.appendingPathComponent("8.1"))
+    XCTAssertEqual(try Rule.gradleRules(in: root).map(\.path), ["~/.gradle/caches/8.1/transforms"])
+  }
+}
+
+extension SafetyTests {
+  func testOnlyCleanHashDirectoriesCanBeSplitOut() throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? fm.removeItem(at: root) }
+    let clean = String(repeating: "a", count: 16)
+    let blocked = String(repeating: "b", count: 16)
+    for name in [clean, blocked, "project"] {
+      let dir = root.appendingPathComponent(name)
+      try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+      try Data(repeating: 1, count: 8192).write(to: dir.appendingPathComponent(name == blocked ? ".env" : "data"))
+    }
+    let result = try XCTUnwrap(DiskUsage.inspect(root, splitLength: 16))
+    XCTAssertEqual(Array(result.parts.keys), [clean])
+    XCTAssertTrue(result.protected)
+    XCTAssertTrue(result.bytes > (result.parts[clean] ?? 0))
+    let npx = try XCTUnwrap(Rule.load().first { $0.id == "npx" })
+    XCTAssertNil(npx.part("../project"))
+    XCTAssertNil(npx.part(String(repeating: "z", count: 16)))
+    XCTAssertEqual(npx.part(clean)?.path, "~/.npm/_npx/" + clean)
   }
 }

@@ -29,10 +29,11 @@ SWIFT
 rules="$resources/WhatGrew_WhatGrew.bundle/Contents/Resources/rules"
 [ -d "$rules" ] || rules="$resources/WhatGrew_WhatGrew.bundle/rules"
 diff -r "$root/Sources/WhatGrew/rules" "$rules" || fail "同梱ルール"
+diff -r "$root/Sources/WhatGrew/sprites" "${rules%/rules}/sprites" || fail "同梱スプライト"
 if [ "${2:-}" = --universal ]; then
   for arch in arm64 x86_64; do
     lipo -verify_arch "$arch" "$executable" || fail "Universal 2 ($arch)"
     xcrun vtool -arch "$arch" -show-build "$executable" | grep -Eq 'minos 14\.0$' || fail "$arch の最低対応OS"
   done
 fi
-echo "WhatGrew $(value CFBundleShortVersionString) · $(lipo -archs "$executable") · ICNS 10/10 · rules OK"
+echo "WhatGrew $(value CFBundleShortVersionString) · $(lipo -archs "$executable") · ICNS 10/10 · rules OK · sprites OK"

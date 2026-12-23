@@ -5,18 +5,17 @@ import AppKit
   private weak var button: NSStatusBarButton?
   private var player: AVAudioPlayer?
   private var motion: Task<Void, Never>?
-  private let drive = NSImage(systemSymbolName: "internaldrive", accessibilityDescription: "WhatGrew")
-  private let filled = NSImage(
-    systemSymbolName: "internaldrive.fill", accessibilityDescription: "WhatGrew")
+  private let idle = Sprites.menuBar(filled: false)
+  private let filled = Sprites.menuBar(filled: true)
 
   func attach(_ button: NSStatusBarButton) {
     self.button = button
     button.setAccessibilityLabel("WhatGrew")
-    button.image = drive
+    button.image = idle
   }
 
   func weight(_ bytes: Int64) {
-    button?.toolTip = "WhatGrew · 整理対象 " + gb(bytes)
+    button?.toolTip = "WhatGrew · " + gb(bytes)
   }
 
   func stop() {
@@ -24,7 +23,7 @@ import AppKit
     motion = nil
     player?.stop()
     player = nil
-    button?.image = drive
+    button?.image = idle
   }
 
   func play(_ beat: Beat, haptics: Bool, sound: Bool) {
@@ -44,7 +43,7 @@ import AppKit
     motion = Task { [weak self] in
       try? await Task.sleep(for: .milliseconds(240))
       guard !Task.isCancelled else { return }
-      self?.button?.image = self?.drive
+      self?.button?.image = self?.idle
     }
   }
 

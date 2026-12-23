@@ -23,7 +23,7 @@ final class AppearanceTests: XCTestCase {
   }
 
   func testSmallChangesKeepTheirSignAndMagnitude() {
-    XCTAssertEqual(growth(nil), "計測中")
+    XCTAssertEqual(growth(nil), tr("計測中", "Scanning"))
     XCTAssertEqual(growth(-100), "−100 B")
     XCTAssertEqual(growth(4_200_000), "+4.2 MB")
     XCTAssertEqual(growth(120_000_000), "+0.1 GB")
@@ -102,6 +102,18 @@ final class AppearanceTests: XCTestCase {
       try capture(Popover(model: model, open: {}, mode: .consulting),
                   name: "consult-" + style, dark: dark, width: 320)
       try capture(MainView(model: model), name: "main-" + style, dark: dark, width: 760)
+    }
+    let suite = UUID().uuidString
+    let prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { prefs.removePersistentDomain(forName: suite) }
+    let points = [72, 81, 83, 95, 98, 109, 124].enumerated().map { i, amount in
+      TrendPoint(date: Date().addingTimeInterval(Double(i - 6) * 86400), bytes: Int64(amount) * 100_000_000)
+    }
+    model.display(Snapshot(date: Date().addingTimeInterval(-10), rows: samples, skipped: 0, totalDelta: 5_200_000_000, trend: points))
+    for theme in Daylight.allCases {
+      prefs.set(theme.rawValue, forKey: "daylightTheme")
+      try capture(Popover(model: model) {}.defaultAppStorage(prefs), name: theme.rawValue,
+                  dark: theme.scheme == .light, width: 320)
     }
     let issued = Date().addingTimeInterval(-5)
     let plan = try XCTUnwrap(model.dailyPlan(now: issued).plan)

@@ -6,6 +6,7 @@ struct Measure: View {
     let value: String
     var size: CGFloat = 23
     var down: Bool?
+    var alignment: HorizontalAlignment = .trailing
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     private var number: Text {
@@ -19,8 +20,8 @@ struct Measure: View {
     }
 
     var body: some View {
-        VStack(alignment: .trailing, spacing: 3) {
-            Text(label).foregroundStyle(.secondary).font(.callout.weight(.medium))
+        VStack(alignment: alignment, spacing: 3) {
+            Text(label).foregroundStyle(Color.secondary).font(.callout.weight(.medium))
             number
                 .monospacedDigit().lineLimit(1).minimumScaleFactor(0.65)
                 .contentTransition(reduced || down == nil ? .identity : .numericText(countsDown: down == true))
@@ -30,9 +31,37 @@ struct Measure: View {
     }
 }
 
+struct WindowAppearance: NSViewRepresentable {
+    let scheme: ColorScheme
+
+    final class Anchor: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            window?.appearance = appearance
+        }
+    }
+
+    func makeNSView(context: Context) -> Anchor { Anchor() }
+
+    func updateNSView(_ view: Anchor, context: Context) {
+        let appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+        view.appearance = appearance
+        if view.window?.appearance?.name != appearance?.name {
+            view.window?.appearance = appearance
+        }
+    }
+}
+
 struct MainView: View {
-    @Environment(\.colorScheme) private var scheme
+    private var scheme: ColorScheme { theme.scheme }
+    @AppStorage(AppLanguage.key) private var language = AppLanguage.system
     @ObservedObject var model: Model
+    @AppStorage("daylightTheme") private var themeSetting = "auto"
+    @State private var now = Date()
+    private var theme: Daylight {
+        Daylight.resolve(themeSetting, hour: Calendar.current.component(.hour, from: now))
+    }
+    @State private var showingDevelopment = false
     @State private var selected: String?
     @State private var hovered: String?
     @State private var highlighted: Risk?
@@ -62,19 +91,14 @@ struct MainView: View {
                 Divider()
                 rows(time)
             }
-            .background(Palette.surface(scheme))
+            .background(.primary.opacity(0.045))
             .clipShape(RoundedRectangle(cornerRadius: 15))
-            .overlay(RoundedRectangle(cornerRadius: 15).strokeBorder(.primary.opacity(0.085), lineWidth: 0.8))
+            .overlay(RoundedRectangle(cornerRadius: 15).strokeBorder(.white.opacity(0.23), lineWidth: 0.8))
             .padding(.horizontal, 16)
-            if !model.notice.isEmpty && !(model.deadline != nil && model.notice.hasSuffix("軽くなりました")) {
-                Text(model.notice).font(.callout).monospacedDigit().multilineTextAlignment(.trailing)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .padding(.horizontal, 22).padding(.vertical, 6)
-                    .accessibilityLabel(model.notice)
-            }
+            notice
             VStack(spacing: 0) {
                 if let deadline = model.deadline {
-                    undoBar(deadline)
+                    UndoBar(model: model, deadline: deadline)
                         .transition(reduced ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                 }
             }
@@ -82,8 +106,12 @@ struct MainView: View {
             actions
         }
         .frame(width: 760, height: 540)
-        .background(Palette.canvas(scheme))
-        .tint(.blue)
+        .modifier(DaylightSurface(theme: theme, window: true))
+        .background(WindowAppearance(scheme: theme.scheme))
+        .onReceive(Timer.publish(every: 30, on: .main, in: .common).autoconnect()) { now = $0 }
+        .environment(\.locale, language.locale)
+        .tint(theme.colors.ink)
+        .sheet(isPresented: $showingDevelopment) { DevelopmentView(model: model, theme: theme) }
         .onAppear { focused = true }
         .onKeyPress("c", phases: .down) { key in
             guard key.modifiers == .command else { return .ignored }
@@ -105,39 +133,58 @@ struct MainView: View {
         }
     }
 
+    @ViewBuilder private var notice: some View {
+        if !model.notice.isEmpty && !(model.deadline != nil && model.notice.hasSuffix(tr("をゴミ箱に移動しました", " moved to Trash"))) {
+            if model.notice == model.skippedNotice {
+                Label(tr("\(model.skippedCount)件未計測", "Skipped: \(model.skippedCount)"), systemImage: "exclamationmark.triangle")
+                    .font(.callout).help(model.notice).accessibilityLabel(model.notice)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.horizontal, 22).padding(.vertical, 6)
+            } else {
+                Text(model.notice).font(.callout).monospacedDigit().multilineTextAlignment(.trailing)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.horizontal, 22).padding(.vertical, 6)
+                    .accessibilityLabel(model.notice)
+            }
+        }
+    }
+
     private func heading(_ time: Double) -> some View {
         let adjustment = reduced ? 0 : model.beat?.adjustment(at: time) ?? 0
         let finish = model.beat?.finish ?? 0
         let pulse = model.beat == nil || reduced ? 0 : max(0, 1 - abs(time - finish) / 0.25)
         return VStack(spacing: 16) {
-            HStack(spacing: 16) {
-                StorageMark(size: 52)
-                    .background {
-                        RadialGradient(colors: [Color.blue.opacity(0.13), .clear], center: .center,
-                                        startRadius: 1, endRadius: 78)
-                            .frame(width: 156, height: 156).allowsHitTesting(false)
-                    }
-                Measure(label: "今週の増分", value: growth(model.delta), size: 32)
-                Spacer(minLength: 4)
-                Measure(label: "整理対象合計", value: capacity(model.total + adjustment), down: model.down)
+            HStack(spacing: 14) {
+                BoxCat(model: model, size: 56)
+                Measure(label: tr("7日間", "7 days"), value: growth(model.delta), size: 32, alignment: .leading)
+                    .foregroundStyle(theme.colors.ink, Color.primary)
+                    .help(tr("保護中の項目を含む全体の増減", "Total change including protected items"))
+                Spacer(minLength: 0)
+                if model.trend.count > 1 {
+                    GrowthChart(points: model.trend, ink: theme.colors.ink, compact: true)
+                        .frame(minWidth: 80, idealWidth: 128, maxWidth: 140)
+                        .accessibilityLabel(tr("整理候補の推移", "Cleanup trend"))
+                        .help(tr("各回に共通する整理候補の推移", "Size of cleanup candidates common to all scans"))
+                }
+                Measure(label: tr("整理候補", "To review"), value: capacity(model.total + adjustment), down: model.down)
                     .scaleEffect(1 + 0.19 * pulse * pulse, anchor: .trailing)
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("整理対象合計 " + capacity(model.total))
+                    .accessibilityLabel(tr("整理対象合計 ", "Cleanup total ") + capacity(model.total))
                 Divider().frame(height: 30).padding(.horizontal, 6)
-                Measure(label: "空き容量", value: model.free.map(gb) ?? "—")
+                Measure(label: tr("空き容量", "Free space"), value: model.free.map(gb) ?? "—")
                 Spacer(minLength: 4)
                 HStack(spacing: 14) {
                     Button(action: model.scan) {
                         if model.busy { ProgressView().controlSize(.small) }
-                        else { Image(systemName: "arrow.clockwise") }
+                        else { Label(tr("再スキャン", "Rescan"), systemImage: "arrow.clockwise").font(.callout).fixedSize() }
                     }
-                    .buttonStyle(.plain).help("再スキャン ⌘R").accessibilityLabel("再スキャン")
+                    .buttonStyle(.plain).help(tr("再スキャン ⌘R", "Rescan ⌘R")).accessibilityLabel(tr("再スキャン", "Rescan"))
                     .keyboardShortcut("r").disabled(model.busy || model.deadline != nil)
                     options
                 }
                 .font(.system(size: 15, weight: .medium))
                 .padding(.horizontal, 13).frame(height: 34)
-                .background(Palette.surface(scheme), in: Capsule())
+                .background(theme.colors.ink.opacity(0.08), in: Capsule())
                 .overlay(Capsule().strokeBorder(.primary.opacity(0.08), lineWidth: 0.8))
             }
             CapacityBar(model: model, adjustment: adjustment, highlighted: $highlighted)
@@ -149,62 +196,73 @@ struct MainView: View {
 
     private var options: some View {
         Menu {
-            Button("パスを伏せてコピー") { model.copy(masked: true) }.keyboardShortcut("c")
-            Button("ファイルに保存…", action: model.save)
-            Button("容量レシート画像を書き出し…", action: model.receipt)
+            Button(tr("パスを伏せてコピー", "Copy with paths hidden")) { model.copy(masked: true) }.keyboardShortcut("c")
+            Button(tr("ファイルに保存…", "Save to file…"), action: model.save)
+            Button(tr("容量レシート画像を書き出し…", "Export storage receipt…"), action: model.receipt)
             Divider()
-            Button("チュートリアルをやり直す", action: model.tutorial)
+            Button(tr("チュートリアルをやり直す", "Restart tutorial"), action: model.tutorial)
                 .disabled(model.busy || model.deadline != nil)
-            Toggle("ローカルAIコマンドを許可", isOn: $agentEnabled)
-            Toggle("触覚フィードバック", isOn: $model.haptics)
-            Toggle("効果音", isOn: $model.sound)
+            Toggle(tr("ローカルAIコマンドを許可", "Allow local AI commands"), isOn: $agentEnabled)
+            Picker(tr("テーマ", "Theme"), selection: $themeSetting) {
+                Text(tr("自動（時間帯）", "Automatic")).tag("auto")
+                ForEach(Daylight.allCases, id: \.self) { Text($0.name).tag($0.rawValue) }
+            }.pickerStyle(.menu)
+            LanguagePicker(selection: $language).pickerStyle(.menu)
+            Toggle(tr("触覚フィードバック", "Haptic feedback"), isOn: $model.haptics)
+            Toggle(tr("効果音", "Sound effects"), isOn: $model.sound)
             Divider()
-            Button("WhatGrew を終了") { NSApp.terminate(nil) }.keyboardShortcut("q").disabled(model.busy)
+            Button(tr("WhatGrew を終了", "Quit WhatGrew")) { NSApp.terminate(nil) }.keyboardShortcut("q").disabled(model.busy)
         } label: {
             Image(systemName: "ellipsis.circle").font(.title3)
         }
         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-        .accessibilityLabel("その他")
+        .accessibilityLabel(tr("その他", "More"))
     }
 
     private var tutorial: some View {
         HStack(spacing: 10) {
             Text("\(model.step) / 2").fontWeight(.semibold).monospacedDigit()
-                .foregroundStyle(Color.blue)
+                .foregroundStyle(theme.colors.ink)
             if model.step == 1 {
                 if model.needsPracticeRestart {
-                    Text("元に戻せる時間が過ぎました")
+                    Text(tr("元に戻せる時間が過ぎました", "Undo expired."))
                 } else if model.deadline != nil {
-                    Text("下の「元に戻す」を押しましょう")
+                    Text(tr("下の「元に戻す」を押しましょう", "Click Undo below."))
                 } else {
-                    Text(model.real ? "「再生成OK」を1件ゴミ箱へ移しましょう" : "練習用キャッシュの「ゴミ箱へ」を押しましょう")
+                    Text(model.real ? tr("「再生成OK」を1件ゴミ箱へ移しましょう", "Move one rebuildable item to Trash.") : tr("練習用キャッシュの「ゴミ箱へ」を押しましょう", "Click Trash for the practice cache."))
                 }
                 Spacer()
                 if model.needsPracticeRestart {
-                    Button("もう一度練習", action: model.tutorial).disabled(model.busy)
+                    Button(tr("もう一度練習", "Try again"), action: model.tutorial).disabled(model.busy)
                 } else {
-                    Button(model.real ? "練習用に戻す" : "実ファイルで試す", action: model.togglePractice)
+                    Button(model.real ? tr("練習用に戻す", "Practice mode") : tr("実ファイルで試す", "Use real files"), action: model.togglePractice)
                         .disabled(model.deadline != nil || model.busy)
                 }
-                Button("次へ", action: model.next).disabled(model.busy)
+                Button(tr("次へ", "Next"), action: model.next).disabled(model.busy)
             } else {
-                Text("実パス付きのログをコピーして完了です。外部には貼り付けないでください。")
+                Text(tr("実パス付きのログをコピーして完了です。外部には貼り付けないでください。", "Copy the log to finish. It contains private paths. Keep it local."))
                 Spacer()
-                Button("もう一度練習",action:model.tutorial).disabled(model.busy || model.deadline != nil)
+                Button(tr("もう一度練習", "Try again"),action:model.tutorial).disabled(model.busy || model.deadline != nil)
             }
-            Button("スキップ", action: model.skip).disabled(model.busy)
+            Button(tr("スキップ", "Skip"), action: model.skip).disabled(model.busy)
         }
         .controlSize(.small).font(.callout)
         .padding(.horizontal, 12).padding(.vertical, 8)
-        .background(Color.blue.opacity(0.085), in: RoundedRectangle(cornerRadius: 11))
+        .background(theme.colors.ink.opacity(0.085), in: RoundedRectangle(cornerRadius: 11))
         .padding(.horizontal, 16).padding(.bottom, 8)
     }
 
     private var columnHeaders: some View {
         HStack(spacing: 12) {
-            Text("ツールと項目").frame(maxWidth: .infinity, alignment: .leading)
-            Text("今週の増分").frame(width: 105, alignment: .trailing)
-            Text("現在の容量").frame(width: 105, alignment: .trailing)
+            HStack(spacing: 12) {
+                Text(tr("項目", "Item"))
+                Button { showingDevelopment = true } label: {
+                    Label(tr("開発ファイル \(model.development.count)件・\(capacity(model.developmentBytes))",
+                             "Developer files (\(model.development.count)) · \(capacity(model.developmentBytes))"), systemImage: "folder")
+                }.buttonStyle(.borderless).foregroundStyle(theme.colors.ink).disabled(!model.canCleanDevelopment)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            Text(tr("増減", "Change")).frame(width: 105, alignment: .trailing)
+            Text(tr("容量", "Size")).frame(width: 105, alignment: .trailing)
             Color.clear.frame(width: 105, height: 1)
         }
         .font(.system(size: 11, weight: .medium)).foregroundStyle(.primary.opacity(0.67))
@@ -234,8 +292,8 @@ struct MainView: View {
             .onChange(of: selected) { _, id in if let id { proxy.scrollTo(id) } }
             .overlay {
                 if visible.isEmpty {
-                    if model.busy { ProgressView("容量を計測中…") }
-                    else { Text("表示できる項目はありません").foregroundStyle(.secondary) }
+                    if model.busy { ProgressView(tr("容量を計測中…", "Scanning…")) }
+                    else { Text(tr("表示できる項目はありません", "No items to show")).foregroundStyle(.secondary) }
                 }
             }
         }
@@ -246,33 +304,22 @@ struct MainView: View {
             HStack(spacing: 12) {
                 ToolGlyph(row: row)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(row.name).fontWeight(.medium).lineLimit(1)
+                    Text(row.name).fontWeight(.medium).lineLimit(1).help(row.impact)
                     HStack(spacing: 4) {
                         Image(systemName: row.risk.symbol)
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(row.risk.tint(scheme)).accessibilityHidden(true)
-                        Text(row.risk.title).font(.system(size: 11)).foregroundStyle(.primary.opacity(0.65))
+                        Text(row.statusText).font(.system(size: 11)).foregroundStyle(.primary.opacity(0.65))
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Text(row.delta == nil ? "—" : growth(row.delta))
-                    .foregroundStyle(row.delta == nil ? Color.secondary : Color.primary)
+                    .foregroundStyle(row.delta == nil || row.delta == 0 ? Color.secondary : theme.colors.ink)
                     .frame(width: 105, alignment: .trailing)
                 Text(capacity(row.bytes))
                     .foregroundStyle(.primary.opacity(0.72)).frame(width: 105, alignment: .trailing)
-                Group {
-                    if let confirmation, confirmation > 0 {
-                        let p = min(1, confirmation * 3.8)
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 26, weight: .bold)).foregroundStyle(Risk.green.tint(scheme))
-                            .scaleEffect(1 - 0.92 * exp(-3 * p) * cos(10 * p))
-                            .frame(width: 74, height: 32)
-                    } else if model.pendingIDs.contains(row.id) {
-                        ProgressView().controlSize(.small).frame(width: 74, height: 32)
-                    } else {
-                        controls(row)
-                    }
-                }.frame(width: 105, alignment: .trailing)
+                itemAction(row, confirmation: confirmation)
+                    .frame(width: 105, alignment: .trailing)
             }
             .monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
             .padding(.horizontal, 16).frame(height: CollapsingRow.height - 1)
@@ -286,40 +333,65 @@ struct MainView: View {
                 if inside { hovered = row.id }
                 else if hovered == row.id { hovered = nil }
             }
-            if row.risk == .yellow && expanded.contains(row.id) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("なぜ増えたか　").bold() + Text(row.reason)
-                    Text("消すと何が起きるか　").bold() + Text(row.impact)
-                    Button("この項目をAIログでコピー（実パス付き）") { model.copy(row: row) }
-                }
-                .font(.callout).frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.leading, 64).padding(.trailing, 24).padding(.bottom, 14)
-                .transition(.opacity)
-            }
+            details(row)
             Divider().frame(height: 1).padding(.leading, 60)
         }
         .background(highlighted == row.risk && !row.practice ? row.risk.tint(scheme).opacity(0.08) : Color.clear)
-        .background(selected == row.id ? Color.blue.opacity(0.11) :
+        .background(selected == row.id ? theme.colors.ink.opacity(0.11) :
                         Color.primary.opacity(hovered == row.id ? 0.04 : 0))
+    }
+
+    @ViewBuilder private func itemAction(_ row: Row, confirmation: Double?) -> some View {
+        if let confirmation, confirmation > 0 {
+            let p = min(1, confirmation * 3.8)
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 26, weight: .bold)).foregroundStyle(Risk.green.tint(scheme))
+                .scaleEffect(1 - 0.92 * exp(-3 * p) * cos(10 * p))
+                .frame(width: 74, height: 32)
+        } else if model.pendingIDs.contains(row.id) {
+            ProgressView().controlSize(.small).frame(width: 74, height: 32)
+        } else {
+            controls(row)
+        }
+    }
+
+    @ViewBuilder private func details(_ row: Row) -> some View {
+        if row.risk == .yellow && expanded.contains(row.id) {
+            VStack(alignment: .leading, spacing: 6) {
+                if row.blocked && row.id == "xcode" {
+                    Text(tr("最近の更新や保護対象がある場合は一括移動できません。古いビルドは「開発ファイル」から個別に移動できます。", "Recent or protected files prevent bulk cleanup. Move older builds individually in Developer files."))
+                } else if row.blocked {
+                    Text(tr("保護対象を含むか、安全を確認できないため移動対象から外しました。", "Excluded because this cache contains protected items or could not be verified."))
+                }
+                Text(tr("なぜ増えたか　", "Why it grew  ")).bold() + Text(row.reason)
+                Text(tr("消すと何が起きるか　", "If removed  ")).bold() + Text(row.impact)
+                if !row.localOnly {
+                    Button(tr("この項目をAIログでコピー（実パス付き）", "Copy AI log with full path")) { model.copy(row: row) }
+                }
+            }
+            .font(.callout).frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, 64).padding(.trailing, 24).padding(.bottom, 14)
+            .transition(.opacity)
+        }
     }
 
     @ViewBuilder private func controls(_ row: Row) -> some View {
         switch row.risk {
         case .green:
             Button { model.trash(row) } label: {
-                Label("ゴミ箱へ", systemImage: "trash")
-            }.buttonStyle(ActionStyle(compact: true)).disabled(!canTrash(row))
+                Label(tr("ゴミ箱へ", "Trash"), systemImage: "trash")
+            }.buttonStyle(ActionStyle(compact: true, outline: theme.colors.ink)).disabled(!canTrash(row))
         case .yellow:
             Button {
                 withAnimation(spring) { toggle(row) }
             } label: {
                 HStack(spacing: 6) {
-                    Text("詳細")
+                    Text(tr("詳細", "Details"))
                     Image(systemName: expanded.contains(row.id) ? "chevron.up" : "chevron.down").font(.caption)
                 }.font(.callout).padding(.horizontal, 10).frame(height: 27).contentShape(Rectangle())
             }.buttonStyle(.plain)
         case .red:
-            Image(systemName: "lock.fill").foregroundStyle(.secondary).accessibilityLabel("保護中")
+            Image(systemName: "lock.fill").foregroundStyle(.secondary).accessibilityLabel(tr("保護中", "Protected"))
         }
     }
 
@@ -339,42 +411,49 @@ struct MainView: View {
         if !expanded.insert(row.id).inserted { expanded.remove(row.id) }
     }
 
-    private func undoBar(_ deadline: Date) -> some View {
-        VStack(spacing: 0) {
-            HStack {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.title3).foregroundStyle(Risk.green.tint(scheme))
-                    .symbolEffect(.bounce, options: .nonRepeating, value: reduced ? nil : model.deadline)
-                Text(model.notice.hasSuffix("軽くなりました") ? model.notice : "ゴミ箱に移動しました")
-                    .fontWeight(.medium).monospacedDigit()
-                Spacer()
-                Button("元に戻す ⌘Z", action: model.undo)
-                    .keyboardShortcut("z").buttonStyle(ActionStyle())
-            }
-            .padding(.horizontal, 22).padding(.vertical, 6)
-            TimelineView(.periodic(from: .now, by: 0.1)) { context in
-                ProgressView(value: min(1, max(0, deadline.timeIntervalSince(context.date) / Model.undoInterval)))
-                    .progressViewStyle(.linear).tint(Risk.green.tint(scheme)).controlSize(.mini)
-            }
-        }
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-        .padding(.horizontal, 16).padding(.top, 8)
-    }
-
     private var actions: some View {
         HStack {
             Button(action: model.trashAll) {
-                Label("再生成OKをすべて片付ける（\(capacity(model.green))）", systemImage: "trash")
+                Label(tr("再生成OK \(model.menuTargets.count)件をゴミ箱へ（\(capacity(model.green))）", "Trash \(model.menuTargets.count) rebuildable items (\(capacity(model.green)))"), systemImage: "trash")
             }
             .buttonStyle(ActionStyle(primary: true))
             .disabled(model.busy || model.step != 0 || model.green == 0)
             Spacer()
             Button { model.copy() } label: {
-                Label("AIに渡すログをコピー（実パス付き）", systemImage: "doc.on.doc")
+                Label(tr("AIログをコピー（実パス付き）", "Copy AI log with full paths"), systemImage: "doc.on.doc")
             }
-            .buttonStyle(ActionStyle())
-            .help("外部共有には、メニューバーの「AIに相談」を使ってください")
+            .buttonStyle(.plain).foregroundStyle(.secondary)
+            .help(tr("外部共有には、メニューバーの「AIに相談」を使ってください", "To share externally, use Ask AI in the menu bar."))
         }
         .padding(.horizontal, 18).frame(height: 65)
+    }
+}
+
+struct UndoBar: View {
+    @ObservedObject var model: Model
+    let deadline: Date
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.title3).foregroundStyle(Risk.green.tint(scheme))
+                    .symbolEffect(.bounce, options: .nonRepeating, value: reduced ? nil : model.deadline)
+                Text(model.notice.hasSuffix(tr("をゴミ箱に移動しました", " moved to Trash")) ? model.notice : tr("ゴミ箱に移動しました", "Moved to Trash"))
+                    .fontWeight(.medium).monospacedDigit()
+                Spacer()
+                Button(tr("元に戻す ⌘Z", "Undo ⌘Z"), action: model.undo)
+                    .keyboardShortcut("z").buttonStyle(ActionStyle()).disabled(model.busy)
+            }
+            .padding(.horizontal, 22).padding(.vertical, 6)
+            TimelineView(.periodic(from: .now, by: 0.1)) { context in
+                ProgressView(value: min(1, model.undoRemaining(until: deadline, at: context.date) / Model.undoInterval))
+                    .progressViewStyle(.linear).tint(Risk.green.tint(scheme)).controlSize(.mini)
+            }
+        }
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .padding(.horizontal, 16).padding(.top, 8)
     }
 }

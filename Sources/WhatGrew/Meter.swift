@@ -28,6 +28,7 @@ func capacity(_ bytes: Int64) -> String {
 }
 
 struct CapacityBar: View {
+  @AppStorage(AppLanguage.key) private var language = AppLanguage.system
   @ObservedObject var model: Model
   let adjustment: Int64
   @Binding var highlighted: Risk?
@@ -41,6 +42,7 @@ struct CapacityBar: View {
     let bytes: Int64
     let color: Color
     let detail: String
+    var label: String { risk?.title ?? tr("移動済み", "Moved") }
   }
 
   private func detail(_ risk: Risk) -> String {
@@ -67,13 +69,13 @@ struct CapacityBar: View {
         detail: detail(.yellow)),
       Portion(
         id: "移動済み", risk: nil, bytes: data.moved, color: Color.secondary.opacity(0.42),
-        detail: "前回の計測後にゴミ箱へ移動した容量"),
+        detail: tr("前回の計測後にゴミ箱へ移動した容量", "Moved to Trash since the last scan")),
     ]
     VStack(spacing: 9) {
       Chart(parts) { part in
-        BarMark(x: .value("容量", Double(part.bytes)), y: .value("内訳", "整理対象"), height: .ratio(1))
+        BarMark(x: .value(tr("容量", "Size"), Double(part.bytes)), y: .value(tr("内訳", "Breakdown"), tr("整理対象", "Items")), height: .ratio(1))
           .foregroundStyle(part.color)
-          .accessibilityLabel(part.id)
+          .accessibilityLabel(part.label)
           .accessibilityValue(capacity(part.bytes))
       }
       .chartXScale(domain: 0...Double(data.scale))
@@ -107,11 +109,11 @@ struct CapacityBar: View {
               Circle().fill(part.color).frame(width: 8, height: 8)
               if compact && data.moved > 0 {
                 VStack(alignment: .trailing, spacing: 2) {
-                  Text(part.id)
+                  Text(part.label)
                   Text(capacity(part.bytes)).foregroundStyle(.primary.opacity(0.7)).monospacedDigit()
                 }
               } else {
-                Text(part.id)
+                Text(part.label)
                 Text(capacity(part.bytes)).foregroundStyle(.primary.opacity(0.7)).monospacedDigit()
               }
               if !compact && highlighted != nil && highlighted == part.risk {
@@ -124,10 +126,10 @@ struct CapacityBar: View {
               highlighted = inside ? part.risk : nil
             }.help(part.detail).accessibilityElement(children: .combine)
           }
-        }
+        }.id(language)
         Spacer(minLength: 0)
         if !compact {
-          Text("空き容量はゴミ箱を空にしたあと増えます").foregroundStyle(.primary.opacity(0.65)).font(
+          Text(tr("空き容量はゴミ箱を空にしたあと増えます", "Empty the Trash to free up space.")).foregroundStyle(.primary.opacity(0.65)).font(
             .system(size: 11))
         }
       }.font(.system(size: compact ? 11 : 12)).lineLimit(1).minimumScaleFactor(0.9)

@@ -48,9 +48,12 @@ final class MenuCleanupTests: XCTestCase {
     XCTAssertNotEqual(model.restoredDeadline, deadline)
     XCTAssertTrue(FileManager.default.fileExists(atPath: second.url.path))
     XCTAssertFalse(FileManager.default.fileExists(atPath: first.url.path))
-    XCTAssertEqual(model.deadline, deadline)
+    // 2件目を移動していた時間だけ、1件目の期限も延びる。
+    let extended = try XCTUnwrap(model.deadline)
+    XCTAssertGreaterThan(extended, deadline)
+    XCTAssertLessThan(extended, secondDeadline)
     model.undo()
-    XCTAssertEqual(model.restoredDeadline, deadline)
+    XCTAssertEqual(model.restoredDeadline, extended)
     XCTAssertTrue(FileManager.default.fileExists(atPath: first.url.path))
     XCTAssertNil(model.deadline)
 
@@ -133,11 +136,27 @@ final class MenuCleanupTests: XCTestCase {
     model.trashFromMenu(model.menuTargets)
     try await waitForMove(model)
     XCTAssertEqual(model.rows.map(\.id), ["npm"])
-    XCTAssertTrue(model.notice.contains("1件"))
+    XCTAssertTrue(model.notice.contains(tr("1件", "1 item")))
     XCTAssertNotNil(model.deadline)
     XCTAssertEqual(model.undoBytes, 4_194_304)
     model.undo()
     XCTAssertTrue(FileManager.default.fileExists(atPath: a.url.path))
     XCTAssertEqual(model.rows.count, 2)
+  }
+}
+
+extension MenuCleanupTests {
+  @MainActor func testLargestCacheFirstAndNewTargetsStayLocal() throws {
+    let file = try Practice.create()
+    defer { try? file.finish() }
+    let rules = try Rule.load()
+    let model = Model()
+    let samples = try ["npm", "npx"].enumerated().map { index, id in
+      Sample(rule: try XCTUnwrap(rules.first { $0.id == id }), bytes: Int64(index + 1),
+             delta: index == 0 ? 1 : nil, ticket: file.ticket)
+    }
+    model.display(Snapshot(date: Date(), rows: samples, skipped: 0, totalDelta: nil))
+    XCTAssertEqual(model.menuTargets.map(\.id), ["npx", "npm"])
+    XCTAssertEqual(model.dailyPlan().plan?.items.map(\.id), ["npm"])
   }
 }
