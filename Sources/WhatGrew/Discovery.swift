@@ -185,7 +185,8 @@ enum Discovery {
     let current: DevelopmentItem?
     switch item.kind {
     case .worktree:
-      guard let tree = item.tree, try Identity.checked(tree) == item.treeIdentity else { throw SafetyError.unsafe }
+      guard let tree = item.tree, trees(home: home).contains(where: { $0.path == tree.path }),
+        try Identity.checked(tree) == item.treeIdentity else { throw SafetyError.unsafe }
       current = try builds(in: tree, home: home, cutoff: cutoff, changes: changes, matching: item.url).first
     case .xcode:
       current = try xcode(item.url.deletingLastPathComponent(), home: home, cutoff: cutoff)

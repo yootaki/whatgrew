@@ -65,6 +65,23 @@ final class DevelopmentCleanupTests: XCTestCase {
     XCTAssertFalse(model.busy)
   }
 
+  @MainActor func testFolderRemovedFromSettingsIsRejected() async throws {
+    let key = "projectFolders", previous = UserDefaults.standard.object(forKey: key)
+    defer { UserDefaults.standard.set(previous, forKey: key) }
+    UserDefaults.standard.set(["work"], forKey: key)
+    let tree = try worktree("work/app/.claude/worktrees")
+    let model = try model()
+    let items = model.developmentBuilds
+    XCTAssertEqual(items.count, 2)
+    UserDefaults.standard.removeObject(forKey: key)
+    model.trashDevelopment(items)
+    try await waitForMove(model)
+    XCTAssertNil(model.deadline)
+    XCTAssertTrue(fm.fileExists(atPath: tree.appendingPathComponent("build").path))
+    UserDefaults.standard.set(["work"], forKey: key)
+    for item in items { XCTAssertNoThrow(try Discovery.revalidate(item, home: home)) }
+  }
+
   @MainActor func testWorktreeSequentialBulkUndoAndOutsideChange() async throws {
     let tree = try worktree()
     let rule = try XCTUnwrap(Rule.load().first { $0.id == "codex" })
