@@ -12,6 +12,12 @@ import UniformTypeIdentifiers
   @Published var date: Date?
   @Published var free: Int64?
   @Published var busy = false
+  var changingFiles: Bool { pausedAt != nil || !pendingIDs.isEmpty }
+  @Published private(set) var historyUnavailable = false
+  var historyNotice: String {
+    tr("履歴を使えません。増減とグラフは非表示です。",
+       "History is unavailable. Changes and the chart are hidden.")
+  }
   @Published private(set) var skippedCount = 0
   var skippedNotice: String { Self.scanNotice(skippedCount) }
   private static func scanNotice(_ skippedCount: Int) -> String {
@@ -47,6 +53,14 @@ import UniformTypeIdentifiers
       switch self {
       case .row(let row, _, _): row.bytes
       case .development(let item, _, _): item.bytes
+      }
+    }
+
+    func restore(changes: inout DirectoryChanges) throws {
+      switch self {
+      case .row(_, _, let receipt): try receipt.restore()
+      case .development(let item, _, let receipt):
+        try changes.tracking(item, restoring: true) { try receipt.restore() }
       }
     }
 
@@ -105,6 +119,7 @@ import UniformTypeIdentifiers
     }
   }
   func display(_ result: Snapshot) {
+    historyUnavailable = result.historyUnavailable
     skippedCount = result.skipped
     development = result.development
     trend = result.trend
@@ -360,6 +375,8 @@ import UniformTypeIdentifiers
         development.removeAll { $0.id == item.id }
         agentPlan = nil
         show(tr("シミュレータを削除しました。", "Simulator deleted."))
+      } catch Command.Failure.temporaryFile {
+        show(SimulatorControl.Failure.temporaryFile.message)
       } catch let reason as SimulatorControl.Failure {
         show(reason.message)
       } catch SafetyError.busy {
@@ -423,30 +440,44 @@ import UniformTypeIdentifiers
     deadline = undoStack.last?.until
   }
 
-  func undo() {
+  func undo() async {
     guard !busy else { return }
     expire()
-    guard let group = undoStack.popLast() else { return }
+    guard let group = undoStack.last else { return }
+    // 復元中の期限切れ処理を止め、再試行には元の期限を使う。
+    pausedAt = Date()
+    busy = true
+    let (successes, retry, changes) = await Task.detached { [directoryChanges] in
+      var changes = directoryChanges
+      var successes = [UndoEntry]()
+      var retry = [UndoEntry]()
+      for entry in group.moved {
+        do {
+          try entry.restore(changes: &changes)
+          successes.append(entry)
+        } catch { retry.append(entry) }
+      }
+      return (successes, retry, changes)
+    }.value
+    directoryChanges = changes
+    undoStack.removeLast()
     var restored: [Row] = []
-    var retry: [UndoEntry] = []
-    for entry in group.moved {
-      do {
-        switch entry {
-        case let .row(row, children, receipt):
-          try receipt.restore()
-          restored.append(row)
-          development += children
-        case let .development(item, deducted, receipt):
-          try directoryChanges.tracking(item, restoring: true) { try receipt.restore() }
-          adjustParent(item, by: deducted)
-          development.append(item)
-        }
-      } catch {
-        retry.append(entry)
-        show(tr("復元できませんでした。元の場所とゴミ箱を確認してください。", "Couldn’t restore. Check the original location and Trash."))
+    for entry in successes {
+      switch entry {
+      case let .row(row, children, _):
+        restored.append(row)
+        development += children
+      case let .development(item, deducted, _):
+        adjustParent(item, by: deducted)
+        development.append(item)
       }
     }
-    if !retry.isEmpty { undoStack.append(UndoGroup(until: group.until, moved: retry)) }
+    if !retry.isEmpty {
+      undoStack.append(UndoGroup(until: group.until, moved: retry))
+      show(tr("復元できませんでした。元の場所とゴミ箱を確認してください。", "Couldn’t restore. Check the original location and Trash."))
+    }
+    pausedAt = nil
+    busy = false
     restoredDeadline = retry.isEmpty ? group.until : nil
     expire()
     guard retry.count < group.moved.count else { return }

@@ -29,14 +29,33 @@ enum Discovery {
   static let day: TimeInterval = 86_400
   private static let fm = FileManager.default
 
-  private static func children(_ dir: URL) -> [URL] {
-    guard dir.resolvingSymlinksInPath().path == dir.path else { return [] }
-    return (try? fm.contentsOfDirectory(atPath: dir.path))?.filter { !$0.hasPrefix(".") }
-      .map { dir.appendingPathComponent($0) }.filter { directory($0) } ?? []
+  // 存在しない場所や条件に合わない項目は件数に含めない。
+  private static func record(_ error: Error, skipped: inout Int) {
+    if let error = error as? CocoaError,
+      error.code != .fileReadNoSuchFile && error.code != .fileNoSuchFile {
+      skipped += 1
+    }
   }
 
-  private static func directory(_ url: URL) -> Bool {
-    guard let info = try? DiskUsage.node(url) else { return false }
+  private static func children(_ dir: URL, skipped: inout Int) -> [URL] {
+    do {
+      guard try directory(dir) else { return [] }
+      var result = [URL]()
+      for name in try fm.contentsOfDirectory(atPath: dir.path) where !name.hasPrefix(".") {
+        let child = dir.appendingPathComponent(name)
+        do {
+          if try directory(child) { result.append(child) }
+        } catch { record(error, skipped: &skipped) }
+      }
+      return result
+    } catch {
+      record(error, skipped: &skipped)
+      return []
+    }
+  }
+
+  private static func directory(_ url: URL) throws -> Bool {
+    guard let info = try DiskUsage.node(url) else { return false }
     return info.st_mode & S_IFMT == S_IFDIR && url.resolvingSymlinksInPath().path == url.path
   }
 
@@ -44,25 +63,22 @@ enum Discovery {
     FileStamp(info.st_mtimespec).isOld(before: cutoff)
   }
 
-  private static func git(_ dir: URL, _ args: [String]) -> Data? {
+  static func git(_ dir: URL, _ args: [String], tool: URL = URL(fileURLWithPath: "/usr/bin/git"),
+                  limit: TimeInterval = 30) -> Data? {
     let task = Process()
-    task.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+    task.executableURL = tool
     task.arguments = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-C", dir.path] + args
     task.environment = ["PATH":"/usr/bin:/bin", "HOME":fm.homeDirectoryForCurrentUser.path,
                         "GIT_TERMINAL_PROMPT":"0", "GIT_CONFIG_NOSYSTEM":"1", "GIT_CONFIG_GLOBAL":"/dev/null"]
-    let pipe = Pipe()
-    task.standardOutput = pipe
-    task.standardError = FileHandle.nullDevice
-    guard (try? task.run()) != nil else { return nil }
-    let data = pipe.fileHandleForReading.readDataToEndOfFile()
-    task.waitUntilExit()
-    return task.terminationStatus == 0 ? data : nil
+    guard let result = try? Command.run(task, limit: limit), result.status == 0 else { return nil }
+    return result.data
   }
 
-  private static func ignored(_ path: String, in tree: URL) -> Bool {
-    guard let metadata = try? DiskUsage.node(tree.appendingPathComponent(".git")),
-      metadata.st_mode & S_IFMT == S_IFREG,
-      let data = git(tree, ["worktree","list","--porcelain","-z"]),
+  private static func ignored(_ path: String, in tree: URL) throws -> Bool {
+    let file = tree.appendingPathComponent(".git")
+    guard let metadata = try DiskUsage.node(file), metadata.st_mode & S_IFMT == S_IFREG else { return false }
+    guard fm.isReadableFile(atPath: file.path) else { throw CocoaError(.fileReadNoPermission) }
+    guard let data = git(tree, ["worktree","list","--porcelain","-z"]),
       data.split(separator: 0).dropFirst().contains(where: { $0.elementsEqual(("worktree " + tree.path).utf8) }),
       git(tree, ["check-ignore","-q","--",path + "/"]) != nil,
       git(tree, ["ls-files","-z","--",path])?.isEmpty == true else { return false }
@@ -76,7 +92,7 @@ enum Discovery {
       try Task.checkCancellation()
       guard let name = String(bytes: entry, encoding: .utf8), !name.hasPrefix("/"),
         !name.split(separator: "/").contains(".."),
-        let info = try? DiskUsage.node(tree.appendingPathComponent(name, isDirectory: false)),
+        let info = try DiskUsage.node(tree.appendingPathComponent(name, isDirectory: false)),
         old(info, before: cutoff) else { return false }
     }
     return true
@@ -85,10 +101,11 @@ enum Discovery {
   private static func candidate(_ kind: DevelopmentItem.Kind, name: String, url: URL, home: URL,
                                 cutoff: Date, tree: URL? = nil, lastUsed: Date? = nil) throws -> DevelopmentItem {
     try Task.checkCancellation()
+    guard let root = try DiskUsage.node(url) else { throw SafetyError.unsafe }
     let parent = try Identity.checked(url.deletingLastPathComponent())
     let identity = try Identity.checked(url)
     guard identity.type == S_IFDIR, parent.type == S_IFDIR, identity.volume == parent.volume,
-      let root = try DiskUsage.node(url), kind == .simulator || old(root, before: cutoff),
+      kind == .simulator || old(root, before: cutoff),
       let result = try DiskUsage.inspect(url, cutoff: kind == .simulator ? nil : cutoff),
       result.bytes > 0, !result.recent, kind == .simulator || !result.protected
     else { throw SafetyError.unsafe }
@@ -101,7 +118,7 @@ enum Discovery {
       treeIdentity: try tree.map(Identity.checked), lastUsed: lastUsed)
   }
 
-  private static func trees(home: URL) -> [URL] {
+  private static func trees(home: URL, skipped: inout Int) -> [URL] {
     var roots = ["worktrees", ".codex/worktrees", ".t3/worktrees", ".claude/worktrees"].map {
       home.appendingPathComponent($0)
     }
@@ -110,36 +127,47 @@ enum Discovery {
       !$0.isEmpty && !$0.contains("/") && !$0.hasPrefix(".")
     }
     for parent in Set(["development","dev"] + extra).sorted() {
-      roots += children(home.appendingPathComponent(parent)).map { $0.appendingPathComponent(".claude/worktrees") }
-    }
-    return roots.flatMap { root in
-      children(root).flatMap { group in
-        fm.fileExists(atPath: group.appendingPathComponent(".git").path) ? [group] : children(group)
+      roots += children(home.appendingPathComponent(parent), skipped: &skipped).map {
+        $0.appendingPathComponent(".claude/worktrees")
       }
     }
+    var result = [URL]()
+    for root in roots {
+      for group in children(root, skipped: &skipped) {
+        do {
+          if try DiskUsage.node(group.appendingPathComponent(".git")) != nil {
+            result.append(group)
+          } else {
+            result += children(group, skipped: &skipped)
+          }
+        } catch { record(error, skipped: &skipped) }
+      }
+    }
+    return result
   }
 
   private static let outputs = ["build",".dart_tool","ios/Pods","android/.gradle"]
 
   private static func builds(in tree: URL, home: URL, cutoff: Date, changes: DirectoryChanges,
-                             matching target: URL? = nil) throws -> [DevelopmentItem] {
-    guard directory(tree), let info = try DiskUsage.node(tree), changes.old(tree, info, before: cutoff)
+                             skipped: inout Int, matching target: URL? = nil) throws -> [DevelopmentItem] {
+    guard try directory(tree), let info = try DiskUsage.node(tree), changes.old(tree, info, before: cutoff)
     else { return [] }
     var items = [DevelopmentItem]()
     var checkedSources = false
     for path in outputs {
       let url = tree.appendingPathComponent(path)
       if let target, url.path != target.path { continue }
-      guard directory(url), ignored(path, in: tree) else { continue }
-      if !checkedSources {
-        guard try inactive(tree, before: cutoff) else { break }
-        checkedSources = true
-      }
       do {
+        guard try directory(url), try ignored(path, in: tree) else { continue }
+        if !checkedSources {
+          guard try inactive(tree, before: cutoff) else { break }
+          checkedSources = true
+        }
         items.append(try candidate(.worktree, name: tree.lastPathComponent + " · " + path,
                                    url: url, home: home, cutoff: cutoff, tree: tree))
       } catch {
-        if target != nil { throw error }
+        if target != nil || error is CancellationError { throw error }
+        record(error, skipped: &skipped)
       }
     }
     return items
@@ -155,10 +183,11 @@ enum Discovery {
 
   private static func metadata(_ device: URL, cutoff: Date) throws -> (name: String, last: Date) {
     let plist = device.appendingPathComponent("device.plist")
-    guard directory(device), UUID(uuidString: device.lastPathComponent) != nil,
-      let info = try DiskUsage.node(plist), info.st_mode & S_IFMT == S_IFREG, info.st_size < 1_048_576,
-      let data = try? Data(contentsOf: plist),
-      let meta = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String:Any],
+    guard try directory(device), UUID(uuidString: device.lastPathComponent) != nil,
+      let info = try DiskUsage.node(plist), info.st_mode & S_IFMT == S_IFREG, info.st_size < 1_048_576
+    else { throw SafetyError.unsafe }
+    let data = try Data(contentsOf: plist)
+    guard let meta = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String:Any],
       meta["UDID"] as? String == device.lastPathComponent, meta["state"] as? Int == 1,
       meta["isDeleted"] as? Bool == false, meta["isEphemeral"] as? Bool == false,
       let last = meta["lastUsedAt"] as? Date, last <= cutoff,
@@ -182,12 +211,13 @@ enum Discovery {
   static func revalidate(_ item: DevelopmentItem, home: URL, changes: DirectoryChanges = .init()) throws {
     guard item.home.path == home.path else { throw SafetyError.unsafe }
     let cutoff = Date().addingTimeInterval(-day)
+    var skipped = 0
     let current: DevelopmentItem?
     switch item.kind {
     case .worktree:
-      guard let tree = item.tree, trees(home: home).contains(where: { $0.path == tree.path }),
+      guard let tree = item.tree, trees(home: home, skipped: &skipped).contains(where: { $0.path == tree.path }),
         try Identity.checked(tree) == item.treeIdentity else { throw SafetyError.unsafe }
-      current = try builds(in: tree, home: home, cutoff: cutoff, changes: changes, matching: item.url).first
+      current = try builds(in: tree, home: home, cutoff: cutoff, changes: changes, skipped: &skipped, matching: item.url).first
     case .xcode:
       current = try xcode(item.url.deletingLastPathComponent(), home: home, cutoff: cutoff)
     case .simulator:
@@ -203,25 +233,35 @@ enum Discovery {
       result.bytes == item.bytes else { throw SafetyError.unsafe }
     guard let tree = item.tree else { return }
     let path = String(item.url.path.dropFirst(tree.path.count + 1))
-    guard ignored(path, in: tree), try inactive(tree, before: cutoff) else { throw SafetyError.unsafe }
+    guard try ignored(path, in: tree), try inactive(tree, before: cutoff) else { throw SafetyError.unsafe }
   }
 
   static func scan(home: URL = fm.homeDirectoryForCurrentUser, now: Date = Date(),
                    changes: DirectoryChanges = .init()) throws -> [DevelopmentItem] {
+    var skipped = 0
+    return try scan(home: home, now: now, changes: changes, skipped: &skipped)
+  }
+
+  static func scan(home: URL, now: Date = Date(), changes: DirectoryChanges = .init(),
+                   skipped: inout Int) throws -> [DevelopmentItem] {
     let cutoff = now.addingTimeInterval(-day)
     var items = [DevelopmentItem]()
-    for tree in trees(home: home) {
+    for tree in trees(home: home, skipped: &skipped) {
       try Task.checkCancellation()
-      items += (try? builds(in: tree, home: home, cutoff: cutoff, changes: changes)) ?? []
+      do {
+        items += try builds(in: tree, home: home, cutoff: cutoff, changes: changes, skipped: &skipped)
+      } catch { record(error, skipped: &skipped) }
     }
     let dev = home.appendingPathComponent("Library/Developer")
-    for project in children(dev.appendingPathComponent("Xcode/DerivedData")) {
+    for project in children(dev.appendingPathComponent("Xcode/DerivedData"), skipped: &skipped) {
       try Task.checkCancellation()
-      if let item = try? xcode(project, home: home, cutoff: cutoff) { items.append(item) }
+      do { items.append(try xcode(project, home: home, cutoff: cutoff)) }
+      catch { record(error, skipped: &skipped) }
     }
-    for device in children(dev.appendingPathComponent("CoreSimulator/Devices")) {
+    for device in children(dev.appendingPathComponent("CoreSimulator/Devices"), skipped: &skipped) {
       try Task.checkCancellation()
-      if let item = try? simulator(device, home: home, cutoff: cutoff) { items.append(item) }
+      do { items.append(try simulator(device, home: home, cutoff: cutoff)) }
+      catch { record(error, skipped: &skipped) }
     }
     try Task.checkCancellation()
     return items.sorted { $0.bytes > $1.bytes }

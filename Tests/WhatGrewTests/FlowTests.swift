@@ -30,7 +30,7 @@ final class FlowTests: XCTestCase {
     XCTAssertTrue(model.notice.contains("MB"))
     model.scan()
     XCTAssertFalse(model.busy)
-    model.undo()
+    await model.undo()
     XCTAssertNil(model.deadline)
     XCTAssertEqual(model.step, 2)
     XCTAssertTrue(model.rows.isEmpty)

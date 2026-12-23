@@ -100,8 +100,8 @@ final class DevelopmentCleanupTests: XCTestCase {
     XCTAssertEqual(model.total, 99_000 - items.reduce(0) { $0 + $1.bytes })
     XCTAssertEqual(model.total + model.movedBytes, 99_000)
     XCTAssertEqual(model.delta, 300)
-    model.undo()
-    model.undo()
+    await model.undo()
+    await model.undo()
     XCTAssertEqual(model.total, 99_000)
     XCTAssertEqual(model.movedBytes, 0)
     XCTAssertEqual(model.development.count, 2)
@@ -109,7 +109,7 @@ final class DevelopmentCleanupTests: XCTestCase {
     try await waitForMove(model)
     XCTAssertTrue(model.development.isEmpty)
     XCTAssertEqual(model.undoBytes, items.reduce(0) { $0 + $1.bytes })
-    model.undo()
+    await model.undo()
     XCTAssertNil(model.deadline)
     XCTAssertEqual(model.development.count, 2)
     try fm.createDirectory(at: tree.appendingPathComponent("other"), withIntermediateDirectories: false)
@@ -135,7 +135,7 @@ final class DevelopmentCleanupTests: XCTestCase {
     try await waitForMove(model)
     XCTAssertEqual(model.development.map { $0.url.lastPathComponent }, ["build"])
     XCTAssertEqual(model.movedBytes, 0)
-    model.undo()
+    await model.undo()
     try "build/\n.dart_tool/\n".write(to: source, atomically: false, encoding: .utf8)
     try age(source)
     try git(tree,"add","-f","build/data")
@@ -162,7 +162,7 @@ final class DevelopmentCleanupTests: XCTestCase {
     try age(derived)
     let rule = try XCTUnwrap(Rule.load().first { $0.id == "xcode" })
     return Sample(rule: rule, bytes: try XCTUnwrap(DiskUsage.measure(derived)), delta: 88,
-                  ticket: try Ticket.captureDerivedData(in: home))
+                  ticket: try Ticket.captureCache(rule, in: home))
   }
 
   @MainActor func testXcodeChildParentAndSharedUndo() async throws {
@@ -178,17 +178,17 @@ final class DevelopmentCleanupTests: XCTestCase {
     try await waitForMove(model)
     XCTAssertFalse(fm.fileExists(atPath: derived.path))
     XCTAssertEqual(model.movedBytes, row.bytes)
-    model.undo()
+    await model.undo()
     XCTAssertGreaterThanOrEqual(try XCTUnwrap(model.deadline), first)
     XCTAssertTrue(model.development.isEmpty)
-    model.undo()
+    await model.undo()
     XCTAssertEqual(model.green, row.bytes)
     XCTAssertEqual(model.development, [item])
     model.trashFromMenu(model.menuTargets)
     try await waitForMove(model)
     XCTAssertTrue(model.development.isEmpty)
     XCTAssertTrue(model.rows.isEmpty)
-    model.undo()
+    await model.undo()
     XCTAssertEqual(model.development, [item])
     XCTAssertEqual(model.movedBytes, 0)
   }
@@ -263,14 +263,14 @@ final class DevelopmentCleanupTests: XCTestCase {
     XCTAssertEqual(try Data(contentsOf: outside), Data([9]))
     XCTAssertNotNil(model.deadline)
     model.busy = true
-    model.undo()
+    await model.undo()
     XCTAssertFalse(fm.fileExists(atPath: build.path))
     model.busy = false
     try fm.createDirectory(at: build, withIntermediateDirectories: false)
-    model.undo()
+    await model.undo()
     XCTAssertNotNil(model.deadline)
     try fm.removeItem(at: build)
-    model.undo()
+    await model.undo()
     XCTAssertNil(model.deadline)
     XCTAssertEqual(try Data(contentsOf: link), Data([9]))
   }
@@ -321,13 +321,13 @@ extension DevelopmentCleanupTests {
     let first = try XCTUnwrap(model.deadline)
     let start = Date()
     model.pauseUndo(at: start)
-    model.undo()
+    await model.undo()
     XCTAssertFalse(fm.fileExists(atPath: build.path))
     XCTAssertEqual(model.undoRemaining(until: first, at: start.addingTimeInterval(60)), first.timeIntervalSince(start), accuracy: 0.01)
     model.resumeUndo(at: start.addingTimeInterval(60))
     XCTAssertEqual(model.undoRemaining(until: first, at: first.addingTimeInterval(-3)), 3, accuracy: 0.01)
     XCTAssertEqual(try XCTUnwrap(model.deadline).timeIntervalSince(first), 60, accuracy: 0.01)
-    model.undo()
+    await model.undo()
     XCTAssertTrue(fm.fileExists(atPath: build.path))
   }
 
@@ -408,11 +408,18 @@ extension DevelopmentCleanupTests {
     XCTAssertTrue(items.allSatisfy { !fm.fileExists(atPath: $0.url.path) })
     let blocked = tree.appendingPathComponent("ios/Pods")
     try fm.createDirectory(at: blocked, withIntermediateDirectories: false)
-    model.undo()
+    let until = try XCTUnwrap(model.deadline)
+    var states = [Bool]()
+    let observation = model.$busy.dropFirst().sink { states.append($0) }
+    await model.undo()
+    observation.cancel()
+    XCTAssertEqual(states, [true, false])
+    XCTAssertNil(model.restoredDeadline)
+    XCTAssertEqual(model.deadline, until)
     XCTAssertEqual(model.development.count, 3)
     XCTAssertNotNil(model.deadline)
     try fm.removeItem(at: blocked)
-    model.undo()
+    await model.undo()
     XCTAssertNil(model.deadline)
     XCTAssertEqual(Set(model.development.map(\.id)), Set(items.map(\.id)))
     XCTAssertTrue(items.allSatisfy { fm.fileExists(atPath: $0.url.appendingPathComponent("data").path) })
@@ -428,7 +435,7 @@ extension DevelopmentCleanupTests {
     XCTAssertNotNil(model.deadline)
     model.deleteSimulator(simulator)
     XCTAssertFalse(model.busy)
-    model.undo()
+    await model.undo()
     XCTAssertTrue(fm.fileExists(atPath: build.path))
   }
 
@@ -486,7 +493,7 @@ extension DevelopmentCleanupTests {
     XCTAssertEqual(model.movedBytes, 1024)
     XCTAssertEqual(model.undoBytes, item.bytes)
     XCTAssertEqual(model.rows.first?.risk, .yellow)
-    model.undo()
+    await model.undo()
     XCTAssertEqual(model.total, 1024)
     XCTAssertEqual(model.movedBytes, 0)
     XCTAssertEqual(model.rows.first?.delta, 100)
@@ -534,5 +541,54 @@ extension DevelopmentCleanupTests {
     XCTAssertEqual(commands, [["list","devices","--json"]])
     XCTAssertEqual(model.development, [item])
     XCTAssertNil(model.deadline)
+  }
+}
+
+extension DevelopmentCleanupTests {
+  #if DEBUG
+  func testCacheRecheckedAfterIdle() throws {
+    let rule = try XCTUnwrap(Rule.load().first { $0.id == "npx" })
+    let nested = home.appendingPathComponent(".npm/_npx/0123456789abcdef/nested")
+    try artifact(nested)
+    let ticket = try Ticket.captureCache(rule, in: home)
+    let file = nested.appendingPathComponent(".env")
+    XCTAssertThrowsError(try ticket.trash(afterIdle: { try Data().write(to: file) }))
+    XCTAssertTrue(fm.fileExists(atPath: file.path))
+  }
+  #endif
+
+  func testHungSafetyCommandsFailClosed() throws {
+    try fm.createDirectory(at: home, withIntermediateDirectories: true)
+    let tool = home.appendingPathComponent("slow")
+    for code in [0, 1] {
+      try "#!/bin/sh\n/bin/sleep 2 &\n/bin/sleep 1\nexit \(code)\n".write(to: tool, atomically: true, encoding: .utf8)
+      try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
+      let start = Date()
+      if code == 0 {
+        XCTAssertNil(Discovery.git(home, [], tool: tool, limit: 0.1))
+      } else {
+        XCTAssertThrowsError(try Ticket.checkIdle(home, tool: tool, limit: 0.1))
+      }
+      XCTAssertLessThan(Date().timeIntervalSince(start), 0.9)
+    }
+  }
+
+  func testInheritedOutputAndLsofWarnings() throws {
+    try fm.createDirectory(at: home, withIntermediateDirectories: true)
+    let tool = home.appendingPathComponent("fake")
+    try "#!/bin/sh\n/bin/sleep 3 &\nprintf ok\n".write(to: tool, atomically: true, encoding: .utf8)
+    try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
+    let start = Date()
+    XCTAssertEqual(Discovery.git(home, [], tool: tool, limit: 1), Data("ok".utf8))
+    XCTAssertLessThan(Date().timeIntervalSince(start), 2)
+    try "#!/bin/sh\necho warning >&2\nexit 1\n".write(to: tool, atomically: false, encoding: .utf8)
+    XCTAssertThrowsError(try Ticket.checkIdle(home, tool: tool))
+  }
+
+  func testSimctlTempFailureExplainsDiskSpace() throws {
+    let control = SimulatorControl(tool: URL(fileURLWithPath: "/usr/bin/false"), temporaryDirectory: home)
+    XCTAssertThrowsError(try control.run(["list"])) {
+      XCTAssertTrue(($0 as? SimulatorControl.Failure)?.message.contains(tr("空き容量", "free space")) == true)
+    }
   }
 }

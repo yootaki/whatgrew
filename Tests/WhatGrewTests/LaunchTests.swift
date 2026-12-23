@@ -2,12 +2,20 @@ import XCTest
 @testable import WhatGrew
 
 final class LaunchTests: XCTestCase {
+  @MainActor func testScanAloneDoesNotBlockQuit() {
+    let model = Model()
+    model.busy = true
+    XCTAssertFalse(LaunchPolicy.wait(changingFiles: model.changingFiles, deadline: nil))
+    model.pauseUndo()
+    XCTAssertTrue(LaunchPolicy.wait(changingFiles: model.changingFiles, deadline: nil))
+  }
+
   func testWaitForCleanupAndUndo() {
     let now = Date()
-    XCTAssertTrue(LaunchPolicy.wait(busy: true, deadline: nil, now: now))
-    XCTAssertTrue(LaunchPolicy.wait(busy: false, deadline: now.addingTimeInterval(1), now: now))
-    XCTAssertFalse(LaunchPolicy.wait(busy: false, deadline: now, now: now))
-    XCTAssertFalse(LaunchPolicy.wait(busy: false, deadline: nil, now: now))
+    XCTAssertTrue(LaunchPolicy.wait(changingFiles: true, deadline: nil, now: now))
+    XCTAssertTrue(LaunchPolicy.wait(changingFiles: false, deadline: now.addingTimeInterval(1), now: now))
+    XCTAssertFalse(LaunchPolicy.wait(changingFiles: false, deadline: now, now: now))
+    XCTAssertFalse(LaunchPolicy.wait(changingFiles: false, deadline: nil, now: now))
   }
 
   func testOnlyOlderSiblingBuilds() {

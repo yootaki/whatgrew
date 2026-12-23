@@ -72,6 +72,15 @@ final class AppearanceTests: XCTestCase {
     XCTAssertTrue(Popover.ranked([Row(dummy: practice)], byGrowth: false).rows.isEmpty)
   }
 
+  @MainActor func testHistoryUnavailableSurfaces() throws {
+    let model = Model()
+    let rule = try XCTUnwrap(Rule.load().first { $0.id == "ollama" })
+    let sample = Sample(rule: rule, bytes: 2_300_000_000, delta: nil, ticket: nil)
+    model.display(Snapshot(date: Date(), rows: [sample], skipped: 0, totalDelta: nil, historyUnavailable: true))
+    try capture(Popover(model: model) {}, name: "history-menu", dark: false, width: 320)
+    try capture(MainView(model: model), name: "history-main", dark: false, width: 760)
+  }
+
   @MainActor func testLightAndDarkSurfaces() throws {
     _ = NSApplication.shared
     let model = Model()
@@ -150,7 +159,7 @@ final class AppearanceTests: XCTestCase {
     try capture(Popover(model: model) {}, name: "menu-reopened", dark: false, width: 320)
     XCTAssertEqual(model.deadline, deadline)
     XCTAssertEqual(model.undoBytes, 4_194_304)
-    model.undo()
+    await model.undo()
     XCTAssertTrue(FileManager.default.fileExists(atPath: file.url.path))
     XCTAssertNil(model.deadline)
     XCTAssertEqual(model.movedBytes, 0)

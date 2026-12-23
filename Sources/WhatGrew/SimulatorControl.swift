@@ -2,13 +2,16 @@ import Foundation
 
 struct SimulatorControl {
   enum Failure: Error {
-    case unavailable, changed, failed, unconfirmed
+    case unavailable, changed, failed, unconfirmed, temporaryFile
 
     var message: String {
       switch self {
       case .unavailable:
         tr("simctlを利用できません。Xcodeの設定を確認してください。",
            "simctl is unavailable. Check your Xcode settings.")
+      case .temporaryFile:
+        tr("一時ファイルを作成できませんでした。ディスクの空き容量を確認してください。",
+           "Couldn’t create a temporary file. Check the free space on your disk.")
       case .changed:
         tr("停止状態や最終利用日時を確認できませんでした。再スキャンしてください。",
            "Couldn’t verify shutdown and last use. Scan again.")
@@ -28,12 +31,14 @@ struct SimulatorControl {
   }
 
   private let runner: (([String]) throws -> Data)?
-  private let tool: URL
+  private let tool, temporaryDirectory: URL
   private let listLimit, deleteLimit: TimeInterval
 
   init(tool: URL = URL(fileURLWithPath: "/usr/bin/xcrun"), listLimit: TimeInterval = 30,
-       deleteLimit: TimeInterval = 120, run: (([String]) throws -> Data)? = nil) {
+       deleteLimit: TimeInterval = 120, temporaryDirectory: URL = FileManager.default.temporaryDirectory,
+       run: (([String]) throws -> Data)? = nil) {
     self.tool = tool
+    self.temporaryDirectory = temporaryDirectory
     self.listLimit = listLimit
     self.deleteLimit = deleteLimit
     runner = run
@@ -43,29 +48,21 @@ struct SimulatorControl {
   func run(_ args: [String]) throws -> Data {
     if let runner { return try runner(args) }
     let listing = args.first == "list"
-    // パイプだと子プロセスが開いたまま残ったときに待ち続けるため、結果はファイルで受け取る。
-    let file = FileManager.default.temporaryDirectory.appendingPathComponent("whatgrew-simctl-" + UUID().uuidString)
-    try Data().write(to: file, options: .withoutOverwriting)
-    defer { try? FileManager.default.removeItem(at: file) }
-    let output = try FileHandle(forWritingTo: file)
-    defer { try? output.close() }
     let task = Process()
     task.executableURL = tool
     task.arguments = ["simctl"] + args
-    task.standardOutput = listing ? output : FileHandle.nullDevice
-    task.standardError = FileHandle.nullDevice
-    let done = DispatchSemaphore(value: 0)
-    task.terminationHandler = { _ in done.signal() }
-    do { try task.run() } catch { throw Failure.unavailable }
-    guard done.wait(timeout: .now() + (listing ? listLimit : deleteLimit)) == .success else {
-      guard listing else { return Data() }
-      kill(task.processIdentifier, SIGKILL)
+    do {
+      let result = try Command.run(task, limit: listing ? listLimit : deleteLimit,
+        output: listing ? .standard : .discard, directory: temporaryDirectory, stopOnTimeout: listing)
+      guard result.status == 0 else { throw listing ? Failure.unavailable : Failure.failed }
+      return result.data
+    } catch Command.Failure.timeout where !listing {
+      return Data()
+    } catch Command.Failure.temporaryFile {
+      throw Failure.temporaryFile
+    } catch is Command.Failure {
       throw Failure.unavailable
     }
-    guard task.terminationReason == .exit, task.terminationStatus == 0 else {
-      throw listing ? Failure.unavailable : Failure.failed
-    }
-    return listing ? try Data(contentsOf: file) : Data()
   }
 
   private func matches(_ id: UUID) throws -> [Listing.Device] {
@@ -86,6 +83,7 @@ struct SimulatorControl {
       devices[0].name + " · " + key.prefix(8) == item.name else { throw Failure.changed }
     try Discovery.verifySimulator(item)
     _ = try run(["delete", id.uuidString])
+    // 削除コマンドは実行済みなので、理由によらず「結果を確認できない」と伝える。
     guard (try? matches(id).isEmpty) == true else { throw Failure.unconfirmed }
   }
 }

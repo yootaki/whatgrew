@@ -84,6 +84,10 @@ struct Popover: View {
                     ranking()
                 }
             }
+            if model.historyUnavailable {
+                Text(model.historyNotice).font(.callout).fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
             if !model.notice.isEmpty && model.notice != model.skippedNotice && !model.notice.hasSuffix(tr("をゴミ箱に移動しました", " moved to Trash")) {
                 Text(model.notice).font(.callout)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -92,7 +96,7 @@ struct Popover: View {
             if model.busy {
                 HStack {
                     ProgressView().controlSize(.small)
-                    Text(model.pendingIDs.isEmpty ? tr("計測中…", "Scanning…") : tr("処理中…", "Working…"))
+                    Text(model.changingFiles ? tr("処理中…", "Working…") : tr("計測中…", "Scanning…"))
                 }.frame(height: 35)
             }
             if let deadline = model.deadline {
@@ -230,7 +234,7 @@ struct Popover: View {
             } ?? 0
             VStack(spacing: 14) {
                 HStack(alignment: .lastTextBaseline, spacing: 8) {
-                    Measure(label: tr("7日間", "7 days"), value: growth(model.delta), size: 29, alignment: .leading)
+                    Measure(label: tr("7日間", "7 days"), value: model.historyUnavailable ? "—" : growth(model.delta), size: 29, alignment: .leading)
                         .foregroundStyle(theme.colors.ink, Color.primary)
                     Spacer(minLength: 0)
                     Label(capacity(model.total + adjustment), systemImage: "internaldrive")
@@ -240,7 +244,7 @@ struct Popover: View {
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel(tr("整理対象合計 ", "Space to review: ") + capacity(model.total))
                 }
-                GrowthChart(points: model.trend, ink: theme.colors.ink)
+                if !model.historyUnavailable { GrowthChart(points: model.trend, ink: theme.colors.ink) }
                 CapacityBar(model: model, adjustment: adjustment, highlighted: .constant(nil), compact: true)
             }
         }
@@ -357,7 +361,7 @@ struct Popover: View {
                 Text(tr("直前の移動 \(capacity(model.undoBytes))", "Moved \(capacity(model.undoBytes))"))
                     .font(.callout.weight(.medium)).monospacedDigit()
                 Spacer(minLength: 3)
-                Button(tr("元に戻す ⌘Z", "Undo ⌘Z"), action: model.undo)
+                Button(tr("元に戻す ⌘Z", "Undo ⌘Z")) { Task { await model.undo() } }
                     .keyboardShortcut("z").buttonStyle(ActionStyle(compact: true)).disabled(model.busy)
             }
             TimelineView(.periodic(from: .now, by: 0.1)) { clock in

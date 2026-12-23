@@ -45,7 +45,7 @@ final class MotionTests: XCTestCase {
     XCTAssertEqual(event.amount, row.bytes)
     XCTAssertEqual(event.adjustment(at: 0), 0)
     XCTAssertEqual(model.total, 0)
-    model.undo()
+    await model.undo()
     XCTAssertNotEqual(model.beat?.id, event.id)
     XCTAssertEqual(model.beat?.undo, true)
     XCTAssertEqual(model.step, 2)

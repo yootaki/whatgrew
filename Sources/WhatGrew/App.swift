@@ -117,11 +117,11 @@ import SwiftUI
   }
 
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-    guard LaunchPolicy.wait(busy: model.busy, deadline: model.deadline) else { return .terminateNow }
+    guard LaunchPolicy.wait(changingFiles: model.changingFiles, deadline: model.deadline) else { return .terminateNow }
     let limit = ProcessInfo.processInfo.systemUptime + 19
     let timer = Timer(timeInterval: 0.1, repeats: true) { timer in
       MainActor.assumeIsolated {
-        let ready = !LaunchPolicy.wait(busy: self.model.busy, deadline: self.model.deadline)
+        let ready = !LaunchPolicy.wait(changingFiles: self.model.changingFiles, deadline: self.model.deadline)
         guard ready || ProcessInfo.processInfo.systemUptime >= limit else { return }
         timer.invalidate()
         sender.reply(toApplicationShouldTerminate: ready)
@@ -156,8 +156,8 @@ enum LaunchPolicy {
       && current.deletingLastPathComponent().path == other.deletingLastPathComponent().path
   }
 
-  static func wait(busy: Bool, deadline: Date?, now: Date = Date()) -> Bool {
-    busy || (deadline ?? .distantPast) > now
+  static func wait(changingFiles: Bool, deadline: Date?, now: Date = Date()) -> Bool {
+    changingFiles || (deadline ?? .distantPast) > now
   }
 
   @MainActor static func closeOlderBuilds() -> [NSRunningApplication] {

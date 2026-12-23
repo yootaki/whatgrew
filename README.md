@@ -92,9 +92,11 @@ Neither command can scan or move files. Status values and expiry rules are in th
 <details>
 <summary><strong>How it measures and protects files</strong></summary>
 
-- The 7-day change compares the latest scan with the oldest comparable one in the past 168 hours. WhatGrew scans at launch, every 24 hours, and when you ask.
+- The 7-day change compares the latest scan with the oldest comparable one in the past 168 hours. WhatGrew scans at launch, every 24 hours, and when you ask. The chart includes caches that dropped to zero after cleanup.
+- If WhatGrew can’t read or save history, it still shows current sizes and developer files. A notice replaces the changes and chart until the next scan. WhatGrew never deletes the history file automatically.
+- Unreadable locations in the developer file search count as skipped. You can quit during a scan. WhatGrew waits while moving or restoring files, deleting a simulator, or offering Undo.
 - Sizes count allocated blocks, and hard links within one item count once. APFS clones can make the space you get back smaller than shown.
-- Before a move, WhatGrew checks the folder’s identity (device and inode), protected names such as `.env` and `.git`, and open files with `lsof`. A file opened in the instant after that check may be missed.
+- Before a move, WhatGrew checks folder identity (device and inode) and open files with `lsof`, then rechecks for protected names such as `.env` and `.git`. If a Git check exceeds 30 seconds or `lsof` exceeds 60 seconds, the item stays in place. A file opened in the instant after that check may be missed.
 - If a protected file is mixed into the npx or Gradle cache, WhatGrew offers the clean subfolders of 50 MB or more, up to 12 per cache.
 - Developer files may already be counted in another item, so they are not added to the total.
 - Worktrees are searched in `~/worktrees`, `~/.codex/worktrees`, `~/.t3/worktrees` and the `.claude/worktrees` folder of projects in `~/development` and `~/dev`. To add other folders in your home folder, run `defaults write org.omoiapp.Omoi projectFolders -array work src` and scan again. Items in `~/.claude/worktrees` are shown for review only.

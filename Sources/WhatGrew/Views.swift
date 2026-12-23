@@ -134,6 +134,10 @@ struct MainView: View {
     }
 
     @ViewBuilder private var notice: some View {
+        if model.historyUnavailable {
+            Label(model.historyNotice, systemImage: "exclamationmark.triangle")
+                .font(.callout).padding(.vertical, 6)
+        }
         if !model.notice.isEmpty && !(model.deadline != nil && model.notice.hasSuffix(tr("をゴミ箱に移動しました", " moved to Trash"))) {
             if model.notice == model.skippedNotice {
                 Label(tr("\(model.skippedCount)件未計測", "Skipped: \(model.skippedCount)"), systemImage: "exclamationmark.triangle")
@@ -156,7 +160,7 @@ struct MainView: View {
         return VStack(spacing: 16) {
             HStack(spacing: 14) {
                 BoxCat(model: model, size: 56)
-                Measure(label: tr("7日間", "7 days"), value: growth(model.delta), size: 32, alignment: .leading)
+                Measure(label: tr("7日間", "7 days"), value: model.historyUnavailable ? "—" : growth(model.delta), size: 32, alignment: .leading)
                     .foregroundStyle(theme.colors.ink, Color.primary)
                     .help(tr("保護中の項目を含む全体の増減", "Total change including protected items"))
                 Spacer(minLength: 0)
@@ -211,7 +215,7 @@ struct MainView: View {
             Toggle(tr("触覚フィードバック", "Haptic feedback"), isOn: $model.haptics)
             Toggle(tr("効果音", "Sound effects"), isOn: $model.sound)
             Divider()
-            Button(tr("WhatGrew を終了", "Quit WhatGrew")) { NSApp.terminate(nil) }.keyboardShortcut("q").disabled(model.busy)
+            Button(tr("WhatGrew を終了", "Quit WhatGrew")) { NSApp.terminate(nil) }.keyboardShortcut("q").disabled(model.changingFiles)
         } label: {
             Image(systemName: "ellipsis.circle").font(.title3)
         }
@@ -444,7 +448,7 @@ struct UndoBar: View {
                 Text(model.notice.hasSuffix(tr("をゴミ箱に移動しました", " moved to Trash")) ? model.notice : tr("ゴミ箱に移動しました", "Moved to Trash"))
                     .fontWeight(.medium).monospacedDigit()
                 Spacer()
-                Button(tr("元に戻す ⌘Z", "Undo ⌘Z"), action: model.undo)
+                Button(tr("元に戻す ⌘Z", "Undo ⌘Z")) { Task { await model.undo() } }
                     .keyboardShortcut("z").buttonStyle(ActionStyle()).disabled(model.busy)
             }
             .padding(.horizontal, 22).padding(.vertical, 6)

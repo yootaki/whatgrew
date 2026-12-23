@@ -9,8 +9,11 @@ struct Rule: Codable, Identifiable {
   let risk: Risk
 
   var url: URL {
-    FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
-      String(path.dropFirst(2)))
+    url(in: FileManager.default.homeDirectoryForCurrentUser)
+  }
+
+  func url(in home: URL) -> URL {
+    home.appendingPathComponent(String(path.dropFirst(2)))
   }
 
   // ルールの誤編集で移動権限が増えないよう、許可する組だけを独立して固定。
@@ -188,20 +191,13 @@ struct Ticket: Equatable {
     else { throw SafetyError.unsafe }
   }
 
-  static func checkIdle(_ url: URL) throws {
+  static func checkIdle(_ url: URL, tool: URL = URL(fileURLWithPath: "/usr/sbin/lsof"), limit: TimeInterval = 60) throws {
     let task = Process()
-    task.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
+    task.executableURL = tool
     task.arguments = ["-nP", "-Fp", "+D", url.path]
-    let diagnostics = Pipe()
-    task.standardOutput = diagnostics
-    task.standardError = diagnostics
-    try task.run()
-    let output = diagnostics.fileHandleForReading.readDataToEndOfFile()
-    task.waitUntilExit()
-    if output.first == Character("p").asciiValue || task.terminationStatus == 0 { throw SafetyError.busy }
-    guard task.terminationReason == .exit, task.terminationStatus == 1, output.isEmpty else {
-      throw SafetyError.unsafe
-    }
+    let result = try Command.run(task, limit: limit, output: .combined)
+    if result.data.first == Character("p").asciiValue || result.status == 0 { throw SafetyError.busy }
+    guard result.status == 1, result.data.isEmpty else { throw SafetyError.unsafe }
   }
 
   private static let protectedNames: Set<String> = [
@@ -246,27 +242,31 @@ struct Ticket: Equatable {
     } catch { return nil }
   }
 
-  func trash(ifUnchangedSince stamp: Date? = nil, changes: DirectoryChanges = .init()) throws -> Receipt {
+  func trash(ifUnchangedSince stamp: Date? = nil, changes: DirectoryChanges = .init(),
+             afterIdle: () throws -> Void = {}) throws -> Receipt {
     try verify()
     if identity.type == S_IFDIR {
+      // 計測後の再検査は lsof の後にまとめ、大きなキャッシュも移動時の走査は1回にする。
+      try Self.checkIdle(url)
+      try afterIdle()
+      try verify()
       if requireOldBuild {
         guard let result = try DiskUsage.inspect(url, changes: changes, cutoff: Date().addingTimeInterval(-Discovery.day)),
           !result.recent, !result.protected else { throw SafetyError.unsafe }
       } else {
         try Self.inspectContents(url)
       }
-      try Self.checkIdle(url)
     }
     return try move(stamp: stamp)
   }
 
   #if DEBUG
-  static func captureDerivedData(in home: URL) throws -> Ticket {
+  static func captureCache(_ rule: Rule, in home: URL) throws -> Ticket {
+    try Rule.validate([rule])
     let temp = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent(".build")
     guard home.deletingLastPathComponent().path == temp.path,
-      home.lastPathComponent.hasPrefix("whatgrew-test-") else { throw SafetyError.unsafe }
-    return try Ticket(url: home.appendingPathComponent("Library/Developer/Xcode/DerivedData"),
-                      directory: true, requireOldBuild: true)
+      rule.risk == .green, home.lastPathComponent.hasPrefix("whatgrew-test-") else { throw SafetyError.unsafe }
+    return try Ticket(url: rule.url(in: home), directory: true, requireOldBuild: rule.id == "xcode")
   }
   #endif
 
