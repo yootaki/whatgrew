@@ -2,38 +2,65 @@ import Darwin
 import Foundation
 
 enum Command {
-  enum Failure: Error { case temporaryFile, unavailable, timeout }
+  enum Failure: Error { case unavailable, timeout }
   enum Output { case standard, combined, discard }
 
-  // 子が出力先を開いたままでも終了を待てるよう、パイプの代わりに匿名の一時ファイルを使う。
   static func run(_ task: Process, limit: TimeInterval, output: Output = .standard,
-                  directory: URL = FileManager.default.temporaryDirectory,
                   stopOnTimeout: Bool = true) throws -> (status: Int32, data: Data) {
-    let file: FileHandle?
-    if output == .discard {
-      file = nil
-    } else {
-      var path = Array(directory.appendingPathComponent("whatgrew-XXXXXX").path.utf8CString)
-      let fd = mkstemp(&path)
-      guard fd >= 0 else { throw Failure.temporaryFile }
-      file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-      guard unlink(path) == 0 else { throw Failure.temporaryFile }
-    }
-    defer { try? file?.close() }
-    task.standardOutput = file ?? FileHandle.nullDevice
-    task.standardError = output == .combined ? file : FileHandle.nullDevice
+    var fds: [Int32] = [-1, -1]
+    guard output == .discard || pipe(&fds) == 0 else { throw Failure.unavailable }
+    let fd = fds[0]
+    defer { if fd >= 0 { close(fd) } }
+    let writer = fd < 0 ? nil : FileHandle(fileDescriptor: fds[1], closeOnDealloc: true)
+    defer { try? writer?.close() }
+    guard fd < 0 || fcntl(fd, F_SETFL, O_NONBLOCK) == 0 else { throw Failure.unavailable }
+    task.standardOutput = writer ?? FileHandle.nullDevice
+    task.standardError = output == .combined ? writer : FileHandle.nullDevice
     let done = DispatchSemaphore(value: 0)
     task.terminationHandler = { _ in done.signal() }
     do { try task.run() } catch { throw Failure.unavailable }
-    guard done.wait(timeout: .now() + limit) == .success else {
-      if stopOnTimeout && task.isRunning { kill(task.processIdentifier, SIGKILL) }
-      throw Failure.timeout
-    }
-    guard task.terminationReason == .exit else { throw Failure.unavailable }
-    guard let file else { return (task.terminationStatus, Data()) }
+    try? writer?.close()
+    let deadline = DispatchTime.now() + limit
     do {
-      try file.seek(toOffset: 0)
-      return (task.terminationStatus, try file.readToEnd() ?? Data())
-    } catch { throw Failure.temporaryFile }
+      let data = try collect(fd, done: done, deadline: deadline)
+      guard task.terminationReason == .exit else { throw Failure.unavailable }
+      return (task.terminationStatus, data)
+    } catch {
+      if stopOnTimeout && task.isRunning { kill(task.processIdentifier, SIGKILL) }
+      throw error
+    }
+  }
+
+  private static func collect(_ fd: Int32, done: DispatchSemaphore, deadline: DispatchTime) throws -> Data {
+    var data = Data()
+    var buffer = [UInt8](repeating: 0, count: 65536)
+    var event = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+    while fd >= 0 {
+      if done.wait(timeout: .now()) == .success {
+        // 孫が書き込み側を持ち続けても、子の終了時点で残っていた分だけで戻る。
+        var info = stat()
+        guard fstat(fd, &info) == 0 else { throw Failure.unavailable }
+        var remaining = Int(info.st_size)
+        while remaining > 0 {
+          let n = read(fd, &buffer, min(buffer.count, remaining))
+          if n < 0 && errno == EINTR { continue }
+          guard n > 0 else { throw Failure.unavailable }
+          data.append(buffer, count: n)
+          remaining -= n
+        }
+        return data
+      }
+      guard DispatchTime.now() < deadline else { throw Failure.timeout }
+      let ready = poll(&event, 1, 10)
+      if ready == 0 || (ready < 0 && errno == EINTR) { continue }
+      guard ready > 0 else { throw Failure.unavailable }
+      let n = read(fd, &buffer, buffer.count)
+      if n < 0 && (errno == EINTR || errno == EAGAIN) { continue }
+      guard n >= 0 else { throw Failure.unavailable }
+      if n == 0 { break }
+      data.append(buffer, count: n)
+    }
+    guard done.wait(timeout: deadline) == .success else { throw Failure.timeout }
+    return data
   }
 }

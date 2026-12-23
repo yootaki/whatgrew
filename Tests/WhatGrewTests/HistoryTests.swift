@@ -197,3 +197,40 @@ final class ScanTests: XCTestCase {
     XCTAssertEqual(readable.skipped, 0)
   }
 }
+
+extension ScanTests {
+  func testCachedTrendSurvivesMissingAndRecreatedDirectory() async throws {
+    _ = try await scan()
+    try Data(repeating: 8, count: 16_384).write(to: cache.appendingPathComponent("more"))
+    let measured = try await scan()
+    XCTAssertEqual(measured.trend.count, 2)
+    try fm.removeItem(at: cache)
+    for recreated in [false, true] {
+      if recreated {
+        try fm.createDirectory(at: cache, withIntermediateDirectories: true)
+        try Data([1]).write(to: cache.appendingPathComponent("new"))
+      }
+      let result = try await scan(force: false)
+      XCTAssertEqual(result.trend.map(\.bytes), measured.trend.map(\.bytes))
+      XCTAssertEqual(result.totalDelta, measured.totalDelta)
+      XCTAssertFalse(result.rows.contains { $0.id == "uv" })
+      XCTAssertEqual(result.skipped, recreated ? 1 : 0)
+    }
+  }
+
+  func testMidReadFailureDiscardsAllCachedSizes() async throws {
+    _ = try await scan()
+    try Data(repeating: 9, count: 32768).write(to: cache.appendingPathComponent("more"))
+    var connection: OpaquePointer?
+    XCTAssertEqual(sqlite3_open(db.path, &connection), SQLITE_OK)
+    defer { sqlite3_close(connection) }
+    // uv の古い値を読んだあと、後続の xcode の読み取りだけを失敗させる。
+    let sql = """
+      ALTER TABLE measurements RENAME TO saved;
+      CREATE VIEW measurements AS SELECT key, time,
+        CASE WHEN key='xcode' THEN abs(-9223372036854775808) ELSE bytes END AS bytes FROM saved;
+      """
+    XCTAssertEqual(sqlite3_exec(connection, sql, nil, nil, nil), SQLITE_OK)
+    try assertMeasured(try await scan(force: false))
+  }
+}

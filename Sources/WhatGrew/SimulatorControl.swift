@@ -2,16 +2,13 @@ import Foundation
 
 struct SimulatorControl {
   enum Failure: Error {
-    case unavailable, changed, failed, unconfirmed, temporaryFile
+    case unavailable, changed, failed, unconfirmed
 
     var message: String {
       switch self {
       case .unavailable:
         tr("simctlを利用できません。Xcodeの設定を確認してください。",
            "simctl is unavailable. Check your Xcode settings.")
-      case .temporaryFile:
-        tr("一時ファイルを作成できませんでした。ディスクの空き容量を確認してください。",
-           "Couldn’t create a temporary file. Check the free space on your disk.")
       case .changed:
         tr("停止状態や最終利用日時を確認できませんでした。再スキャンしてください。",
            "Couldn’t verify shutdown and last use. Scan again.")
@@ -31,14 +28,13 @@ struct SimulatorControl {
   }
 
   private let runner: (([String]) throws -> Data)?
-  private let tool, temporaryDirectory: URL
+  private let tool: URL
   private let listLimit, deleteLimit: TimeInterval
 
   init(tool: URL = URL(fileURLWithPath: "/usr/bin/xcrun"), listLimit: TimeInterval = 30,
-       deleteLimit: TimeInterval = 120, temporaryDirectory: URL = FileManager.default.temporaryDirectory,
+       deleteLimit: TimeInterval = 120,
        run: (([String]) throws -> Data)? = nil) {
     self.tool = tool
-    self.temporaryDirectory = temporaryDirectory
     self.listLimit = listLimit
     self.deleteLimit = deleteLimit
     runner = run
@@ -53,13 +49,11 @@ struct SimulatorControl {
     task.arguments = ["simctl"] + args
     do {
       let result = try Command.run(task, limit: listing ? listLimit : deleteLimit,
-        output: listing ? .standard : .discard, directory: temporaryDirectory, stopOnTimeout: listing)
+        output: listing ? .standard : .discard, stopOnTimeout: listing)
       guard result.status == 0 else { throw listing ? Failure.unavailable : Failure.failed }
       return result.data
     } catch Command.Failure.timeout where !listing {
       return Data()
-    } catch Command.Failure.temporaryFile {
-      throw Failure.temporaryFile
     } catch is Command.Failure {
       throw Failure.unavailable
     }

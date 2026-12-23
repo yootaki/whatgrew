@@ -566,7 +566,7 @@ extension DevelopmentCleanupTests {
       try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
       let start = Date()
       if code == 0 {
-        XCTAssertNil(Discovery.git(home, [], tool: tool, limit: 0.1))
+        XCTAssertThrowsError(try Discovery.git(home, [], tool: tool, limit: 0.1))
       } else {
         XCTAssertThrowsError(try Ticket.checkIdle(home, tool: tool, limit: 0.1))
       }
@@ -580,16 +580,127 @@ extension DevelopmentCleanupTests {
     try "#!/bin/sh\n/bin/sleep 3 &\nprintf ok\n".write(to: tool, atomically: true, encoding: .utf8)
     try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
     let start = Date()
-    XCTAssertEqual(Discovery.git(home, [], tool: tool, limit: 1), Data("ok".utf8))
+    XCTAssertEqual(try Discovery.git(home, [], tool: tool, limit: 1).data, Data("ok".utf8))
     XCTAssertLessThan(Date().timeIntervalSince(start), 2)
     try "#!/bin/sh\necho warning >&2\nexit 1\n".write(to: tool, atomically: false, encoding: .utf8)
     XCTAssertThrowsError(try Ticket.checkIdle(home, tool: tool))
   }
+}
 
-  func testSimctlTempFailureExplainsDiskSpace() throws {
-    let control = SimulatorControl(tool: URL(fileURLWithPath: "/usr/bin/false"), temporaryDirectory: home)
-    XCTAssertThrowsError(try control.run(["list"])) {
-      XCTAssertTrue(($0 as? SimulatorControl.Failure)?.message.contains(tr("空き容量", "free space")) == true)
+extension DevelopmentCleanupTests {
+  #if DEBUG
+  func testCacheOpenedDuringInspectionStaysInPlace() throws {
+    let rule = try XCTUnwrap(Rule.load().first { $0.id == "uv" })
+    let root = home.deletingLastPathComponent().appendingPathComponent(home.lastPathComponent + "-パッケージ")
+    defer { try? fm.removeItem(at: root) }
+    let nested = rule.url(in: root).appendingPathComponent("日本語")
+    try artifact(nested)
+    let ticket = try Ticket.captureCache(rule, in: root)
+    let file = nested.appendingPathComponent("data")
+    var handle: FileHandle?
+    defer { try? handle?.close() }
+    XCTAssertThrowsError(try ticket.trash(afterIdle: { handle = try FileHandle(forReadingFrom: file) })) {
+      XCTAssertEqual($0 as? SafetyError, .busy)
     }
+    XCTAssertTrue(fm.fileExists(atPath: file.path))
+  }
+  #endif
+
+  func testGitFailureCountsOncePerTree() throws {
+    let tree = try worktree()
+    for path in ["ios/Pods", "android/.gradle"] { try artifact(tree.appendingPathComponent(path)) }
+    let metadata = tree.appendingPathComponent(".git")
+    try age(tree)
+    for permissions in [0, 0o600] {
+      try fm.setAttributes([.posixPermissions: permissions], ofItemAtPath: metadata.path)
+      if permissions != 0 { try "gitdir: missing\n".write(to: metadata, atomically: false, encoding: .utf8) }
+      var skipped = [ScanSkip]()
+      XCTAssertTrue(try Discovery.scan(home: home, skipped: &skipped).isEmpty)
+      XCTAssertEqual(skipped.count, 1)
+      XCTAssertTrue(skipped.first?.description.contains("old tree · " + tr("Gitの状態を確認できません", "Couldn’t check Git status")) == true)
+    }
+  }
+
+  func testGitStatusAndRevalidationFailures() throws {
+    let tree = try worktree()
+    let item = try XCTUnwrap(Discovery.scan(home: home).first)
+    let tool = home.appendingPathComponent("git-status")
+    for code in [1, 128] {
+      try "#!/bin/sh\nexit \(code)\n".write(to: tool, atomically: true, encoding: .utf8)
+      try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
+      if code == 1 {
+        XCTAssertEqual(try Discovery.git(tree, ["check-ignore", "-q"], tool: tool).status, 1)
+      } else {
+        XCTAssertThrowsError(try Discovery.git(tree, ["check-ignore", "-q"], tool: tool))
+      }
+      XCTAssertThrowsError(try Discovery.git(tree, ["ls-files"], tool: tool))
+    }
+    try "gitdir: missing\n".write(to: tree.appendingPathComponent(".git"), atomically: false, encoding: .utf8)
+    XCTAssertThrowsError(try Discovery.revalidate(item, home: home))
+    XCTAssertThrowsError(try Discovery.recheck(item, cutoff: Date().addingTimeInterval(-Discovery.day)))
+    XCTAssertTrue(fm.fileExists(atPath: item.url.path))
+  }
+
+  func testGitExcludedOutputsDoNotCountAsSkipped() throws {
+    let tree = try worktree()
+    try git(tree, "add", "-f", "build/data")
+    let ignore = tree.appendingPathComponent(".gitignore")
+    try "build/\n".write(to: ignore, atomically: false, encoding: .utf8)
+    try age(ignore)
+    var skipped = [ScanSkip]()
+    XCTAssertTrue(try Discovery.scan(home: home, skipped: &skipped).isEmpty)
+    XCTAssertTrue(skipped.isEmpty)
+
+    // 登録済みの作業場所を複製しても、複製先は worktree list に載らない。
+    let copy = tree.deletingLastPathComponent().appendingPathComponent("unregistered")
+    try fm.copyItem(at: tree, to: copy)
+    let copyIgnore = copy.appendingPathComponent(".gitignore")
+    try ".dart_tool/\n".write(to: copyIgnore, atomically: false, encoding: .utf8)
+    try age(copyIgnore)
+    try age(copy)
+    XCTAssertTrue(try Discovery.scan(home: home, skipped: &skipped).isEmpty)
+    XCTAssertTrue(skipped.isEmpty)
+  }
+}
+
+final class CommandTests: XCTestCase {
+  private func shell(_ script: String) -> Process {
+    let task = Process()
+    task.executableURL = URL(fileURLWithPath: "/bin/sh")
+    task.arguments = ["-c", script]
+    return task
+  }
+
+  func testLargeCombinedOutputThroughPipe() throws {
+    let task = shell("test -p /dev/stdout || exit 42; /bin/dd if=/dev/zero bs=65536 count=16 2>/dev/null; printf end >&2")
+    let result = try Command.run(task, limit: 5, output: .combined)
+    XCTAssertEqual(result.status, 0)
+    XCTAssertEqual(result.data, Data(repeating: 0, count: 1_048_576) + Data("end".utf8))
+  }
+
+  func testTimeoutDespiteContinuousOutput() {
+    let task = shell("while :; do printf data; done")
+    XCTAssertThrowsError(try Command.run(task, limit: 0.1)) {
+      XCTAssertEqual($0 as? Command.Failure, .timeout)
+    }
+    task.waitUntilExit()
+    XCTAssertEqual(task.terminationStatus, SIGKILL)
+  }
+
+  func testNoDescriptorLeakWithInheritedOutput() throws {
+    func count() -> Int { (0..<256).filter { fcntl(Int32($0), F_GETFD) >= 0 }.count }
+    _ = try Command.run(shell("true"), limit: 2)
+    let before = count()
+    let started = Date()
+    let result = try Command.run(shell("/bin/sleep 4 & printf ok"), limit: 2)
+    XCTAssertEqual(result.data, Data("ok".utf8))
+    XCTAssertLessThan(Date().timeIntervalSince(started), 2)
+    for _ in 0..<24 {
+      XCTAssertEqual(try Command.run(shell("printf test"), limit: 2).data, Data("test".utf8))
+      let missing = Process()
+      missing.executableURL = URL(fileURLWithPath: "/dev/null/missing")
+      XCTAssertThrowsError(try Command.run(missing, limit: 2))
+    }
+    XCTAssertLessThanOrEqual(count(), before + 2)
   }
 }

@@ -64,31 +64,37 @@ enum Discovery {
     FileStamp(info.st_mtimespec).isOld(before: cutoff)
   }
 
+  private enum GitFailure: Error { case unavailable }
+
   static func git(_ dir: URL, _ args: [String], tool: URL = URL(fileURLWithPath: "/usr/bin/git"),
-                  limit: TimeInterval = 30) -> Data? {
+                  limit: TimeInterval = 30) throws -> (status: Int32, data: Data) {
     let task = Process()
     task.executableURL = tool
     task.arguments = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-C", dir.path] + args
     task.environment = ["PATH":"/usr/bin:/bin", "HOME":fm.homeDirectoryForCurrentUser.path,
                         "GIT_TERMINAL_PROMPT":"0", "GIT_CONFIG_NOSYSTEM":"1", "GIT_CONFIG_GLOBAL":"/dev/null"]
-    guard let result = try? Command.run(task, limit: limit), result.status == 0 else { return nil }
-    return result.data
+    guard let result = try? Command.run(task, limit: limit),
+      result.status == 0 || (args.first == "check-ignore" && result.status == 1)
+    else { throw GitFailure.unavailable }
+    return result
   }
 
   private static func ignored(_ path: String, in tree: URL) throws -> Bool {
     let file = tree.appendingPathComponent(".git")
-    guard let metadata = try DiskUsage.node(file), metadata.st_mode & S_IFMT == S_IFREG else { return false }
-    guard fm.isReadableFile(atPath: file.path) else { throw CocoaError(.fileReadNoPermission) }
-    guard let data = git(tree, ["worktree","list","--porcelain","-z"]),
-      data.split(separator: 0).dropFirst().contains(where: { $0.elementsEqual(("worktree " + tree.path).utf8) }),
-      git(tree, ["check-ignore","-q","--",path + "/"]) != nil,
-      git(tree, ["ls-files","-z","--",path])?.isEmpty == true else { return false }
-    return true
+    let metadata: stat?
+    do { metadata = try DiskUsage.node(file) } catch { throw GitFailure.unavailable }
+    guard let metadata, metadata.st_mode & S_IFMT == S_IFREG else { return false }
+    guard fm.isReadableFile(atPath: file.path) else { throw GitFailure.unavailable }
+    let data = try git(tree, ["worktree","list","--porcelain","-z"]).data
+    guard data.starts(with: "worktree ".utf8), data.last == 0 else { throw GitFailure.unavailable }
+    guard data.split(separator: 0).dropFirst().contains(where: { $0.elementsEqual(("worktree " + tree.path).utf8) }),
+      try git(tree, ["check-ignore","-q","--",path + "/"]).status == 0 else { return false }
+    return try git(tree, ["ls-files","-z","--",path]).data.isEmpty
   }
 
   // ディレクトリの日時だけでは、既存ソースの上書きを検出できない。
   private static func inactive(_ tree: URL, before cutoff: Date) throws -> Bool {
-    guard let files = git(tree, ["ls-files","-z","--cached","--others","--exclude-standard"]) else { return false }
+    let files = try git(tree, ["ls-files","-z","--cached","--others","--exclude-standard"]).data
     for entry in files.split(separator: 0) {
       try Task.checkCancellation()
       guard let name = String(bytes: entry, encoding: .utf8), !name.hasPrefix("/"),
@@ -164,6 +170,10 @@ enum Discovery {
                                    url: url, home: home, cutoff: cutoff, tree: tree))
       } catch {
         if target != nil || error is CancellationError { throw error }
+        if error is GitFailure {
+          skipped.append(.folder(tree.lastPathComponent, .git))
+          break
+        }
         record(error, at: url, skipped: &skipped)
       }
     }

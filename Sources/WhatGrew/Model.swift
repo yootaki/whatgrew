@@ -424,8 +424,6 @@ import UniformTypeIdentifiers
         development.removeAll { $0.id == item.id }
         agentPlan = nil
         show(tr("シミュレータを削除しました。", "Simulator deleted."))
-      } catch Command.Failure.temporaryFile {
-        show(SimulatorControl.Failure.temporaryFile.message)
       } catch let reason as SimulatorControl.Failure {
         show(reason.message)
       } catch SafetyError.busy {

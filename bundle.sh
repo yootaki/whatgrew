@@ -21,8 +21,12 @@ if [ "$#" -gt 0 ]; then
 fi
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 # 起動中の実行ファイルに上書きすると、macOSが署名の不一致とみなして終了させる。別ファイルを作って置き換える。
-cp "$bin/WhatGrew" "$app/Contents/MacOS/.WhatGrew.new"
-mv -f "$app/Contents/MacOS/.WhatGrew.new" "$app/Contents/MacOS/WhatGrew"
+tmp=$(mktemp "$app/Contents/MacOS/.WhatGrew.XXXXXX")
+trap 'rm -f "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+cp -p "$bin/WhatGrew" "$tmp"
+mv -f "$tmp" "$app/Contents/MacOS/WhatGrew"
+trap - EXIT HUP INT TERM
 ditto "$bin/WhatGrew_WhatGrew.bundle" "$app/Contents/Resources/WhatGrew_WhatGrew.bundle"
 icons="$bin/AppIcon.iconset"
 mkdir -p "$icons"

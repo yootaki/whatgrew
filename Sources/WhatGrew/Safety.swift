@@ -200,6 +200,58 @@ struct Ticket: Equatable {
     guard result.status == 1, result.data.isEmpty else { throw SafetyError.unsafe }
   }
 
+  static func finalCheck(_ url: URL, tool: URL = URL(fileURLWithPath: "/usr/sbin/lsof"),
+                         limit: TimeInterval = 5) throws {
+    let task = Process()
+    task.executableURL = tool
+    task.arguments = ["-nP", "-Fpn"]
+    let result = try Command.run(task, limit: limit)
+    guard result.status == 0 else { throw SafetyError.unsafe }
+    try checkOpenPaths(url, data: result.data)
+  }
+
+  static func checkOpenPaths(_ url: URL, data: Data) throws {
+    // 標準のAPFSは大文字小文字を区別しないため、表記が違っても同じ場所とみなす。
+    func canonical(_ path: String) -> String {
+      (path.hasPrefix("/private/") ? String(path.dropFirst(8)) : path).lowercased()
+    }
+    let target = canonical(url.path)
+    let prefix = target + "/"
+    var foundPath = false
+    guard data.first == UInt8(ascii: "p"), target.rangeOfCharacter(from: .controlCharacters) == nil
+    else { throw SafetyError.unsafe }
+    for line in String(decoding: data, as: UTF8.self).components(separatedBy: "\n") where line.hasPrefix("n/") {
+      foundPath = true
+      let path = canonical(unescape(String(line.dropFirst())))
+      if path == target || path.hasPrefix(prefix) { throw SafetyError.busy }
+    }
+    guard foundPath else { throw SafetyError.unsafe }
+  }
+
+  // lsof はロケールにより UTF-8 の各バイトを \xHH で出力し、実際の \ は二重にする。
+  private static func unescape(_ path: String) -> String {
+    let slash = UInt8(ascii: "\\")
+    guard path.utf8.contains(slash) else { return path }
+    var bytes = path.utf8[...]
+    var result = [UInt8]()
+    while let byte = bytes.popFirst() {
+      guard byte == slash, let code = bytes.popFirst() else { result.append(byte); continue }
+      if code == UInt8(ascii: "x"), bytes.count >= 2,
+        let value = UInt8(String(decoding: bytes.prefix(2), as: UTF8.self), radix: 16) {
+        result.append(value)
+        bytes = bytes.dropFirst(2)
+      } else {
+        switch code {
+        case UInt8(ascii: "n"): result.append(UInt8(ascii: "\n"))
+        case UInt8(ascii: "r"): result.append(UInt8(ascii: "\r"))
+        case UInt8(ascii: "t"): result.append(UInt8(ascii: "\t"))
+        default: result.append(code)
+        }
+      }
+    }
+    return String(decoding: result, as: UTF8.self)
+  }
+
   private static let protectedNames: Set<String> = [
     ".ssh", ".claude", ".codex", ".git", ".aws", ".gnupg", "skills",
     "memory", "memory.md", "credentials", "auth.json", "id_rsa", "id_ed25519",
@@ -256,6 +308,7 @@ struct Ticket: Equatable {
       } else {
         try Self.inspectContents(url)
       }
+      try Self.finalCheck(url)
     }
     return try move(stamp: stamp)
   }
@@ -277,6 +330,7 @@ struct Ticket: Equatable {
     guard ticket.identity == item.identity, ticket.parent == item.parent else { throw SafetyError.unsafe }
     try Discovery.revalidate(item, home: home, changes: changes)
     return try changes.tracking(item, restoring: false) {
+      try finalCheck(item.url)
       guard let node = try DiskUsage.node(item.url), FileStamp(node.st_mtimespec) == item.modified
       else { throw SafetyError.unsafe }
       return try ticket.move(stamp: nil)

@@ -12,12 +12,13 @@ struct Sample: Identifiable {
 
 enum ScanSkip {
   enum Reason {
-    case link, unreadable, outdated
+    case link, unreadable, outdated, git
 
     var description: String {
       switch self {
       case .link: tr("シンボリックリンクのため対象外", "Excluded symbolic link")
       case .unreadable: tr("読み取れません。アクセス権を確認してください", "Couldn’t read. Check permissions")
+      case .git: tr("Gitの状態を確認できません", "Couldn’t check Git status")
       case .outdated: tr("前回の計測値を使えません。再スキャンしてください", "Previous size unavailable. Scan again")
       }
     }
@@ -153,13 +154,11 @@ actor History {
           skipped.append(.rule(rule, .outdated))
           continue
         }
+        readings[rule.id] = value
         let current: stat?
         do { current = try DiskUsage.node(url) }
         catch { skipped.append(.rule(rule, .unreadable)); continue }
-        guard let node = current else {
-          if value == 0 { readings[rule.id] = 0 }
-          continue
-        }
+        guard let node = current else { continue }
         // 同じ場所に作り直されたキャッシュには古い計測値を使わない。
         guard try db.value("inode/" + rule.id, at: cached) == Int64(bitPattern: node.st_ino),
           try db.value("device/" + rule.id, at: cached) == Int64(node.st_dev)
@@ -168,7 +167,6 @@ actor History {
           continue
         }
         if try db.value("blocked/" + rule.id, at: cached) != 0 { ticket = nil }
-        readings[rule.id] = value
         bytes = value
       } else {
         do {
