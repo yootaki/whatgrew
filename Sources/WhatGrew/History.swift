@@ -12,13 +12,14 @@ struct Sample: Identifiable {
 
 enum ScanSkip {
   enum Reason {
-    case link, unreadable, outdated, git
+    case link, unreadable, outdated, git, usage
 
     var description: String {
       switch self {
       case .link: tr("シンボリックリンクのため対象外", "Excluded symbolic link")
       case .unreadable: tr("読み取れません。アクセス権を確認してください", "Couldn’t read. Check permissions")
       case .git: tr("Gitの状態を確認できません", "Couldn’t check Git status")
+      case .usage: tr("使用状況を確認できません", "Couldn’t check whether it’s in use")
       case .outdated: tr("前回の計測値を使えません。再スキャンしてください", "Previous size unavailable. Scan again")
       }
     }

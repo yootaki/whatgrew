@@ -53,14 +53,14 @@ struct ProjectFolders {
     guard url.isFileURL, !name.isEmpty, !name.containsSlash,
       url.deletingLastPathComponent().path == home.path else { throw Rejection.location }
     guard !name.startsPath(".") else { throw Rejection.hidden }
-    let current = Self(home: home, defaults: defaults).names
-    guard !(Self.standard + current).contains(where: { $0.lowercased() == name.lowercased() })
-    else { throw Rejection.duplicate }
     guard let info = try? DiskUsage.node(url) else { throw Rejection.missing }
     guard info.st_mode & S_IFMT != S_IFLNK, url.resolvingSymlinksInPath().path == url.path else {
       throw Rejection.link
     }
     guard info.st_mode & S_IFMT == S_IFDIR else { throw Rejection.missing }
+    let current = Self(home: home, defaults: defaults).names
+    guard !(Self.standard + current).contains(where: { $0.lowercased() == name.lowercased() })
+    else { throw Rejection.duplicate }
     names = (current + [name]).sorted()
     defaults.set(names, forKey: Self.key)
   }

@@ -31,8 +31,10 @@ enum Discovery {
   private static let fm = FileManager.default
 
   // 存在しない場所や条件に合わない項目は件数に含めない。
-  private static func record(_ error: Error, at url: URL, name: String? = nil, skipped: inout [ScanSkip]) {
-    if let error = error as? CocoaError,
+  static func record(_ error: Error, at url: URL, name: String? = nil, skipped: inout [ScanSkip]) {
+    if error is Command.Failure {
+      skipped.append(.folder(name ?? url.lastPathComponent, .usage))
+    } else if let error = error as? CocoaError,
       error.code != .fileReadNoSuchFile && error.code != .fileNoSuchFile {
       skipped.append(.folder(name ?? url.lastPathComponent, .unreadable))
     }
@@ -87,13 +89,17 @@ enum Discovery {
     guard fm.isReadableFile(atPath: file.path) else { throw GitFailure.unavailable }
     let data = try git(tree, ["worktree","list","--porcelain","-z"]).data
     guard data.starts(with: "worktree ".utf8), data.last == 0 else { throw GitFailure.unavailable }
-    guard data.split(separator: 0).dropFirst().contains(where: { $0.elementsEqual(("worktree " + tree.path).utf8) }),
+    // 濁点などの表し方はGitとFoundationで違うことがあるため、文字列として比べる。
+    guard data.split(separator: 0).dropFirst().contains(where: {
+      $0.starts(with: "worktree ".utf8) && String(bytes: $0.dropFirst(9), encoding: .utf8) == tree.path
+    }),
       try git(tree, ["check-ignore","-q","--","./" + path + "/"]).status == 0 else { return false }
-    return try !tracked(path, in: tree)
+    return try !kept(path, in: tree)
   }
 
-  static func tracked(_ path: String, in tree: URL) throws -> Bool {
-    try !git(tree, ["ls-files","-z","--",":(icase,literal)" + path]).data.isEmpty
+  // 追跡中のファイルに加え、無視の例外（!build/keep など）で残したファイルも探す。
+  static func kept(_ path: String, in tree: URL) throws -> Bool {
+    try !git(tree, ["ls-files","-z","--cached","--others","--exclude-standard","--",":(icase,literal)" + path]).data.isEmpty
   }
 
   // ディレクトリの日時だけでは、既存ソースの上書きを検出できない。
@@ -105,6 +111,12 @@ enum Discovery {
         !name.pathParts.contains(".."),
         let info = try DiskUsage.node(tree.appendingPathComponent(name, isDirectory: false)),
         old(info, before: cutoff) else { return false }
+      // サブモジュールは親の一覧にフォルダ名しか出ないため、中のソースも調べる。
+      if info.st_mode & S_IFMT == S_IFDIR {
+        // 未取得のサブモジュールは自分自身を「./」と返す。日時は確認済み。
+        if name == "./" { continue }
+        guard try inactive(tree.appendingPathComponent(name), before: cutoff) else { return false }
+      }
     }
     return true
   }

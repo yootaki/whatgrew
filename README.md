@@ -51,7 +51,7 @@ To search more projects, choose **Folders… → Add…** and select a folder di
 
 | Item | When it appears | How it is removed |
 | --- | --- | --- |
-| Build outputs in Git worktrees: `build`, `.dart_tool`, `ios/Pods`, `android/.gradle` | Ignored by Git, no tracked files, and no source or output changed in the past 24 hours | To the Trash, one by one or together. Undo for 15 seconds |
+| Build outputs in Git worktrees: `build`, `.dart_tool`, `ios/Pods`, `android/.gradle` | Ignored by Git, no files that Git tracks or your ignore rules keep, and no source (submodules included) or output changed in the past 24 hours | To the Trash, one by one or together. Undo for 15 seconds |
 | Xcode `Build` folders in DerivedData | Nothing changed in the past 24 hours | Same as above |
 | Xcode simulators | Shut down and last used at least 24 hours ago | Deleted one at a time after a confirmation. **Its apps and data are deleted too, and this cannot be undone** |
 

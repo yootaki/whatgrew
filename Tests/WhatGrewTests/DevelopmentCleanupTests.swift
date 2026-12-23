@@ -2,22 +2,22 @@ import XCTest
 @testable import WhatGrew
 
 final class DevelopmentCleanupTests: XCTestCase {
-  private let fm = FileManager.default
-  private let home = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent(".build")
+  let fm = FileManager.default
+  let home = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent(".build")
     .appendingPathComponent("whatgrew-test-" + UUID().uuidString)
   private var derived: URL { home.appendingPathComponent("Library/Developer/Xcode/DerivedData") }
   private var build: URL { derived.appendingPathComponent("App-abcdefghijklmnopqrstuvwxyzab/Build") }
-  private let old = Date().addingTimeInterval(-90_000)
+  let old = Date().addingTimeInterval(-90_000)
 
   override func tearDownWithError() throws {
     if fm.fileExists(atPath: home.path) { try fm.removeItem(at: home) }
   }
 
-  private func age(_ url: URL) throws {
+  func age(_ url: URL) throws {
     try fm.setAttributes([.modificationDate: old], ofItemAtPath: url.path)
   }
 
-  private func artifact(_ folder: URL) throws {
+  func artifact(_ folder: URL) throws {
     try fm.createDirectory(at: folder, withIntermediateDirectories: true)
     let file = folder.appendingPathComponent("data")
     try Data(repeating: 7, count: 8192).write(to: file)
@@ -25,7 +25,7 @@ final class DevelopmentCleanupTests: XCTestCase {
     try age(folder)
   }
 
-  private func git(_ root: URL, _ args: String...) throws {
+  func git(_ root: URL, _ args: String...) throws {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: "/usr/bin/git")
     p.arguments = ["-C",root.path,"-c","user.name=Test","-c","user.email=fixture@example.invalid",
@@ -36,7 +36,7 @@ final class DevelopmentCleanupTests: XCTestCase {
     XCTAssertEqual(p.terminationStatus, 0)
   }
 
-  private func worktree(_ folder: String = ".codex/worktrees", group: String = "group") throws -> URL {
+  func worktree(_ folder: String = ".codex/worktrees", group: String = "group") throws -> URL {
     let repo = home.appendingPathComponent("main")
     let tree = home.appendingPathComponent(folder + "/" + group + "/old tree")
     try fm.createDirectory(at: repo, withIntermediateDirectories: true)
@@ -780,11 +780,11 @@ extension DevelopmentCleanupTests {
     let tree = try worktree()
     try git(tree, "add", "-f", "build/data")
     for path in ["b*ild", "b[ui]ild", "b?ild", ":(glob)build"] {
-      XCTAssertFalse(try Discovery.tracked(path, in: tree))
+      XCTAssertFalse(try Discovery.kept(path, in: tree))
     }
     try artifact(tree.appendingPathComponent("b[ui]ild"))
     try git(tree, "add", "-f", "--", ":(literal)b[ui]ild/data")
-    XCTAssertTrue(try Discovery.tracked("B[ui]ild", in: tree))
+    XCTAssertTrue(try Discovery.kept("B[ui]ild", in: tree))
   }
 
   func testUnreadableBuildHasTreeName() throws {
