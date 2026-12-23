@@ -175,9 +175,10 @@ struct MainView: View {
                 HStack(spacing: 14) {
                     Button(action: model.scan) {
                         if model.busy { ProgressView().controlSize(.small) }
-                        else { Label(tr("再スキャン", "Rescan"), systemImage: "arrow.clockwise").font(.callout).fixedSize() }
+                        else { RescanLabel(active: model.autoScanning).font(.callout).fixedSize() }
                     }
                     .buttonStyle(.plain).help(model.scanHelp).accessibilityLabel(tr("再スキャン", "Rescan"))
+                    .accessibilityValue(model.autoScanStatus)
                     .keyboardShortcut("r").disabled(!model.canScan)
                     options
                 }
@@ -195,27 +196,38 @@ struct MainView: View {
 
     private var options: some View {
         Menu {
-            Button(tr("パスを伏せてコピー", "Copy with paths hidden")) { model.copy(masked: true) }.keyboardShortcut("c")
-            Button(tr("ファイルに保存…", "Save to file…"), action: model.save)
-            Button(tr("容量レシート画像を書き出し…", "Export storage receipt…"), action: model.receipt)
-            Divider()
-            Button(tr("チュートリアルをやり直す", "Restart tutorial"), action: model.tutorial)
-                .disabled(model.busy || model.deadline != nil)
-            Toggle(tr("ローカルAIコマンドを許可", "Allow local AI commands"), isOn: $agentEnabled)
-            Picker(tr("テーマ", "Theme"), selection: $themeSetting) {
-                Text(tr("自動（時間帯）", "Automatic")).tag("auto")
-                ForEach(Daylight.allCases, id: \.self) { Text($0.name).tag($0.rawValue) }
-            }.pickerStyle(.menu)
-            LanguagePicker(selection: $language).pickerStyle(.menu)
-            Toggle(tr("触覚フィードバック", "Haptic feedback"), isOn: $model.haptics)
-            Toggle(tr("効果音", "Sound effects"), isOn: $model.sound)
-            Divider()
-            Button(tr("WhatGrew を終了", "Quit WhatGrew")) { NSApp.terminate(nil) }.keyboardShortcut("q").disabled(model.changingFiles)
+            optionItems
         } label: {
             Image(systemName: "ellipsis.circle").font(.title3)
         }
         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
         .accessibilityLabel(tr("その他", "More"))
+        .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) { _ in
+            model.login.refresh()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            model.login.refresh()
+        }
+    }
+
+    @ViewBuilder var optionItems: some View {
+        Button(tr("パスを伏せてコピー", "Copy with paths hidden")) { model.copy(masked: true) }.keyboardShortcut("c")
+        Button(tr("ファイルに保存…", "Save to file…"), action: model.save)
+        Button(tr("容量レシート画像を書き出し…", "Export storage receipt…"), action: model.receipt)
+        Divider()
+        Button(tr("チュートリアルをやり直す", "Restart tutorial"), action: model.tutorial)
+            .disabled(model.busy || model.deadline != nil)
+        LoginItemOptions(login: model.login, model: model)
+        Toggle(tr("ローカルAIコマンドを許可", "Allow local AI commands"), isOn: $agentEnabled)
+        Picker(tr("テーマ", "Theme"), selection: $themeSetting) {
+            Text(tr("自動（時間帯）", "Automatic")).tag("auto")
+            ForEach(Daylight.allCases, id: \.self) { Text($0.name).tag($0.rawValue) }
+        }.pickerStyle(.menu)
+        LanguagePicker(selection: $language).pickerStyle(.menu)
+        Toggle(tr("触覚フィードバック", "Haptic feedback"), isOn: $model.haptics)
+        Toggle(tr("効果音", "Sound effects"), isOn: $model.sound)
+        Divider()
+        Button(tr("WhatGrew を終了", "Quit WhatGrew")) { NSApp.terminate(nil) }.keyboardShortcut("q").disabled(model.changingFiles)
     }
 
     private var tutorial: some View {

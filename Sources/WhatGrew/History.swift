@@ -45,6 +45,7 @@ struct Snapshot {
   var development: [DevelopmentItem] = []
   var historyUnavailable = false
   var skippedItems: [ScanSkip] = []
+  var fromCache = false
 }
 
 actor History {
@@ -89,9 +90,13 @@ actor History {
     do {
       rules += try Rule.gradleRules(in: root)
     } catch {
+      try Task.checkCancellation()
       skipped.append(.folder("Gradle", isLink(root) ? .link : .unreadable))
     }
     try Rule.validate(rules)
+    var developmentSkipped = [ScanSkip]()
+    let development = try Discovery.scan(home: home, changes: changes, skipped: &developmentSkipped)
+    try Task.checkCancellation()
     let db = try? open(support)
     var result: Snapshot
     do {
@@ -104,7 +109,8 @@ actor History {
       result = try snapshot(rules, home: home, db: nil, time: now, cached: nil,
                             changes: changes, skipped: skipped)
     }
-    result.development = try Discovery.scan(home: home, changes: changes, skipped: &result.skippedItems)
+    result.development = development
+    result.skippedItems += developmentSkipped
     result.skipped = result.skippedItems.count
     return result
   }
@@ -116,20 +122,26 @@ actor History {
     var skipped = skipped
     try collect(rules, home: home, db: db, time: time, cached: cached, changes: changes,
                 rows: &rows, readings: &readings, skipped: &skipped)
+    try Task.checkCancellation()
     let date = Date(timeIntervalSince1970: time)
     if let db {
-      do {
-        if cached == nil { try db.save(readings, at: time) }
+      func compare() throws -> Snapshot {
         let keys = rules.filter { $0.risk != .red && !$0.id.containsSlash && readings[$0.id] != nil }.map(\.id)
         let compared = try rows.map { row -> Sample in
+          try Task.checkCancellation()
           guard let bytes = readings[row.id] else { return row }
           return Sample(rule: row.rule, bytes: row.bytes, delta: try db.delta(row.id, bytes: bytes, at: time),
                         ticket: row.ticket)
         }
         return Snapshot(date: date, rows: compared, skipped: skipped.count,
           totalDelta: try db.totalDelta(rules.map(\.id), at: time), trend: try db.trend(keys, at: time),
-          skippedItems: skipped)
+          skippedItems: skipped, fromCache: cached != nil)
+      }
+      do {
+        if cached != nil { return try compare() }
+        return try db.save(readings, at: time, comparing: compare)
       } catch {
+        try Task.checkCancellation()
         if cached != nil { throw error }
       }
     }
@@ -353,14 +365,23 @@ final class Measurements {
   }
 
   func save(_ values: [String: Int64], at time: Double) throws {
+    try save(values, at: time, comparing: {})
+  }
+
+  func save<T>(_ values: [String: Int64], at time: Double, comparing: () throws -> T) throws -> T {
+    try Task.checkCancellation()
     try execute("BEGIN IMMEDIATE")
     do {
       for (key, bytes) in values.merging(["/scan": 0], uniquingKeysWith: { _, new in new }) {
+        try Task.checkCancellation()
         try execute(
           "INSERT INTO measurements VALUES(?,?,?)", [.key(key), .time(time), .bytes(bytes)])
       }
       try execute("DELETE FROM measurements WHERE time < ?", [.time(time - 7 * Self.day)])
+      let result = try comparing()
+      try Task.checkCancellation()
       try execute("COMMIT")
+      return result
     } catch {
       try? execute("ROLLBACK")
       throw error
@@ -392,6 +413,7 @@ final class Measurements {
     guard times.count >= 2 else { return [] }
     var totals: [Int64] = []
     for key in keys {
+      try Task.checkCancellation()
       let series = try times.compactMap { try value(key, at: $0) }
       guard series.count == times.count else { continue }
       totals = totals.isEmpty ? series : zip(totals, series).map(+)
@@ -402,6 +424,7 @@ final class Measurements {
   func totalDelta(_ keys: [String], at time: Double) throws -> Int64? {
     var total: Int64?
     for key in keys {
+      try Task.checkCancellation()
       guard let current = try value(key, at: time),
         let change = try delta(key, bytes: current, at: time)
       else { continue }

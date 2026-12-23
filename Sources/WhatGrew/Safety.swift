@@ -55,6 +55,7 @@ struct Rule: Codable, Identifiable {
     guard try DiskUsage.node(root) != nil else { return [] }
     guard try Identity.checked(root).type == S_IFDIR else { throw SafetyError.unsafe }
     return try FileManager.default.contentsOfDirectory(atPath: root.path).sorted().compactMap { version in
+      try Task.checkCancellation()
       guard let rule = gradle(version) else { return nil }
       let folder = root.appendingPathComponent(version)
       guard try DiskUsage.node(folder).map({ $0.st_mode & S_IFMT == S_IFDIR }) == true else { return nil }

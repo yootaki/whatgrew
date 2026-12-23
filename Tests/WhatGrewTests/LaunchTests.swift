@@ -38,9 +38,9 @@ final class LaunchTests: XCTestCase {
 }
 
 extension LaunchTests {
-  @MainActor private func movedPractice() async throws -> (Model, Practice) {
+  @MainActor private func movedPractice(now: @escaping () -> Date = Date.init) async throws -> (Model, Practice) {
     let file = try Practice.create()
-    let model = Model()
+    let model = Model(now: now)
     model.rows = [Row(dummy: file)]
     model.trash(try XCTUnwrap(model.rows.first))
     for _ in 0..<200 where model.busy { try await Task.sleep(for: .milliseconds(10)) }
@@ -73,10 +73,10 @@ extension LaunchTests {
   }
 
   @MainActor func testExpiredUndoDoesNotRestore() async throws {
-    let (model, file) = try await movedPractice()
+    var time = Date()
+    let (model, file) = try await movedPractice(now: { time })
     defer { try? file.finish() }
-    let until = try XCTUnwrap(model.deadline)
-    try await Task.sleep(for: .seconds(max(0, until.timeIntervalSinceNow) + 0.05))
+    time = try XCTUnwrap(model.deadline)
     await model.undo()
     XCTAssertFalse(FileManager.default.fileExists(atPath: file.url.path))
     XCTAssertNil(model.deadline)

@@ -8,7 +8,7 @@
 
 <p align="center"><img src="docs/menu.png" width="320" alt="WhatGrew menu showing 4.2 GB of growth over seven days"></p>
 
-A small cat in a box sits in your menu bar and watches how much space Xcode, npm, Gradle, Ollama and other developer tools use. Open it to see **what grew over the past 7 days**, then move the caches you can rebuild to the Trash. You have 15 seconds to undo.
+A small cat in a box sits in your menu bar and watches how much space Xcode, npm, Gradle, Ollama and other developer tools use. Open it to see **what grew over the past 7 days**, then move the caches you can rebuild to the Trash. You have 15 seconds to undo. WhatGrew rescans once the last Undo period ends, or right after deleting a simulator. You can keep cleaning up while it scans.
 
 WhatGrew shares its cat, colors and four time-of-day themes with [Pomemo Notch](https://github.com/yootaki/pomemo-notch), a focus timer for your Mac’s notch.
 
@@ -31,6 +31,8 @@ Click the cat in the menu bar, then **↗** to open the window. The script signs
 
 To make a DMG for local testing, see [Install and distribute](docs/distribution.md) (Japanese).
 
+To start WhatGrew in the menu bar when you sign in, turn on **… → Open at Login**. It’s off by default.
+
 ## What you can remove
 
 | Label | Examples | What you can do |
@@ -43,7 +45,7 @@ The first launch lets you practice with a sample file. After that, rebuildable i
 
 ### Developer files
 
-Open **Developer files** at the top of the list to clean up leftovers from older projects. Choose **Rescan** to update the list after the current scan or Undo period ends.
+Open **Developer files** at the top of the list to clean up leftovers from older projects. You can also choose **Rescan** after the Undo period ends.
 
 To search more projects, choose **Folders… → Add…** and select a folder directly inside your home folder. WhatGrew checks each project inside it for `.claude/worktrees`. Symbolic links and folders with names starting with a dot are excluded. Adding or removing a search folder triggers a scan. **Remove** leaves the folder and its files in place.
 
@@ -94,7 +96,7 @@ Neither command can scan or move files. Status values and expiry rules are in th
 <details>
 <summary><strong>How it measures and protects files</strong></summary>
 
-- The 7-day change compares the latest scan with the oldest comparable one in the past 168 hours. WhatGrew scans at launch, every 24 hours, and when you ask. The chart includes caches that dropped to zero after cleanup.
+- The 7-day change compares the latest scan with the oldest comparable one in the past 168 hours. WhatGrew scans at launch, every 24 hours, after cleanup and when you ask. The chart includes caches that dropped to zero after cleanup.
 - If WhatGrew can’t read or save history, it still shows current sizes and developer files. A notice replaces the changes and chart until the next scan. WhatGrew never deletes the history file automatically.
 - Unreadable locations in the developer file search count as skipped. If Git fails or times out while checking build outputs, WhatGrew counts the worktree once. Items whose usage can’t be checked also count, but items in use don’t. Tracked outputs and outputs Git doesn’t ignore don’t count as skipped. Open ⓘ in the menu or hover over the skipped count to see which items were skipped and why. You can quit during a scan. WhatGrew waits while moving or restoring files, deleting a simulator, or offering Undo.
 - Sizes count allocated blocks, and hard links within one item count once. APFS clones can make the space you get back smaller than shown.

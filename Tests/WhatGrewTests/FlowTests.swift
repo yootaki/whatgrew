@@ -76,7 +76,11 @@ extension FlowTests {
       throw XCTSkip("Local scan preview is opt-in")
     }
     _ = NSApplication.shared
-    let model = Model()
+    let support = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: support) }
+    let model = Model(scanner: { force, changes in
+      try await History().scan(force: force, changes: changes, support: support)
+    })
     let defaults = UserDefaults.standard
     let previous = defaults.string(forKey: AppLanguage.key)
     defaults.set("ja", forKey: AppLanguage.key)

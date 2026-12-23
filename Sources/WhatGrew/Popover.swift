@@ -166,6 +166,10 @@ struct Popover: View {
             .help(tr("テーマを変更・現在は", "Change theme · ") + theme.name)
             Text("WhatGrew").font(.system(size: 16, weight: .semibold, design: .rounded))
                 .help(lastReading)
+                .accessibilityValue(model.autoScanStatus)
+            if model.autoScanning {
+                ProgressView().controlSize(.mini).accessibilityHidden(true)
+            }
             Spacer(minLength: 0)
             Button { showingInfo.toggle() } label: {
                 HStack(spacing: 3) {

@@ -1,7 +1,9 @@
 import SwiftUI
 
 @main @MainActor final class WhatGrewApp: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSWindowDelegate {
-  private let model = Model()
+  private let model = Model(scanner: { [history = History()] force, changes in
+    try await history.scan(force: force, changes: changes)
+  }, login: .live)
   private var status: NSStatusItem!
   private let popover = NSPopover()
   private var window: NSWindow?
@@ -123,6 +125,7 @@ import SwiftUI
   }
 
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    model.setTerminating(true)
     guard LaunchPolicy.wait(changingFiles: model.changingFiles, deadline: model.deadline) else { return .terminateNow }
     let limit = ProcessInfo.processInfo.systemUptime + 19
     let timer = Timer(timeInterval: 0.1, repeats: true) { timer in
@@ -130,6 +133,7 @@ import SwiftUI
         let ready = !LaunchPolicy.wait(changingFiles: self.model.changingFiles, deadline: self.model.deadline)
         guard ready || ProcessInfo.processInfo.systemUptime >= limit else { return }
         timer.invalidate()
+        if !ready { self.model.setTerminating(false) }
         sender.reply(toApplicationShouldTerminate: ready)
       }
     }
