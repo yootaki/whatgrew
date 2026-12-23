@@ -1,25 +1,24 @@
-# <img src="Packaging/AppIcon.png" width="64" height="64" alt=""> WhatGrew
+<h1 align="center">WhatGrew</h1>
 
-**今週、どのツールが何GB増えた？**
-
-WhatGrew は、AIツールや開発環境のディスク使用量を直近7日間で比較する、Macのメニューバーアプリです。Xcodeのビルドで増えた分と、Ollamaのモデルで増えた分を見分けて、再生成できるキャッシュだけを選んでゴミ箱に移せます。
+<p align="center"><strong>See which developer tools grew on your Mac, and tidy up what you can rebuild.</strong></p>
 
 <p align="center">
-  <img src="docs/menu.png" width="320" alt="メニューバーで今週の増分と上位3件を表示">
-  <img src="docs/review.png" width="320" alt="AIが提案した2件の容量と、移動後の影響を確認">
+  <strong>English</strong> · <a href="docs/README.ja.md">日本語</a>
 </p>
 
-画面の容量はサンプルです。計測履歴はMac内のSQLiteに保存します。AIへの自動送信、自動削除、アプリの自動停止はありません。
+<p align="center"><img src="docs/menu.png" width="320" alt="WhatGrew menu showing 4.2 GB of growth over seven days"></p>
 
-### English
+A small cat in a box sits in your menu bar and watches how much space Xcode, npm, Gradle, Ollama and other developer tools use. Open it to see **what grew over the past 7 days**, then move the caches you can rebuild to the Trash. You have 15 seconds to undo.
 
-WhatGrew is a macOS menu bar app that shows how disk usage changed for each AI and developer tool over the past seven days. You choose which rebuildable caches to move to the Trash. Undo is available for 15 seconds. The app runs locally and has a Japanese interface. AI assistance is optional.
+WhatGrew shares its cat, colors and four time-of-day themes with [Pomemo Notch](https://github.com/yootaki/pomemo-notch), a focus timer for your Mac’s notch.
 
-## ビルドと起動 / Quick start
+<p align="center"><img src="docs/window.png" width="640" alt="WhatGrew window listing tools by size, with a Trash button for each rebuildable cache"></p>
 
-macOS 14以降、Swift 5.9以降、macOS SDKが必要です。外部パッケージ、アカウント、APIキーは不要です。
+<p align="center"><sub>Sizes in the screenshots are sample data.</sub></p>
 
-別のフォルダで旧版のOmoiや別のWhatGrewを起動している場合は、先に終了してください。同じ計測履歴と設定を使うためです。自動で終了するのは、同じフォルダにある旧版だけです。
+## Build from source
+
+**macOS 14+** · Swift 5.9+ · Xcode or Command Line Tools. There are no third-party dependencies, accounts or API keys.
 
 ```sh
 git clone https://github.com/yootaki/whatgrew.git
@@ -28,77 +27,95 @@ sh bundle.sh
 open .build/WhatGrew.app
 ```
 
-ソースからビルドする開発版です。`bundle.sh` はローカル用にアドホック署名します。配布用の署名・公証はしていません。起動後はメニューバーのドライブアイコンから「開く」を押してください。終了と練習のやり直しは右上の「…」から選べます。
+Click the cat in the menu bar, then **↗** to open the window. The script signs the app locally with an ad hoc signature. It is not notarized by Apple. If an older copy (or Omoi, its former name) is running from another folder, quit it first because both use the same history and settings.
 
-### DMGを作る
+To make a DMG for local testing, see [Install and distribute](docs/distribution.md) (Japanese).
 
-XcodeをインストールしたMacで `sh package.sh preview` を実行すると、AppleシリコンとIntel Macの両方に対応する確認用DMGとSHA-256のファイルができます。出力先は最後に表示されます。確認版は未公証のため、一般配布には使えません。[インストールと配布用の署名・公証手順](docs/distribution.md)を参照してください。
+## What you can remove
 
-## 使い方
-
-| 区分 | 例 | 操作 |
+| Label | Examples | What you can do |
 | --- | --- | --- |
-| 再生成OK | Xcode DerivedData、uv、npm | 個別または一括でゴミ箱へ移動 |
-| 要確認 | Ollamaのモデル、Codexの作業ツリー | 増えた理由と消した場合の影響を確認 |
-| 触らない | SSH鍵、Claudeの設定や認証情報 | 鍵マークを表示。移動操作なし |
+| **Rebuildable** | Xcode DerivedData, uv, npm, npx, Gradle | Move one or all to the Trash |
+| **Review** | Ollama models, Codex worktrees | Read why it grew and what you would lose |
+| **Protected** | SSH keys, Claude settings and credentials | Nothing. These have no remove button |
 
-- 初回は4 MiBの練習ファイルだけを移動できます。「実ファイルで試す」を選ぶと実際の緑項目を動かせます。練習後は一時ファイルをゴミ箱に移します。
-- メニューバーのWhatGrewを押すと、下部のボタンに「再生成OK」の対象件数と合計容量が出ます。押すと容量のある対象をまとめてゴミ箱に移します。上位3件以外も対象です。「個別に選ぶ」を押すと、対象の一覧を確認して1件だけ移せます。
-- 緑は確認なしでゴミ箱に移ります。関連ツールの作業を終えてから操作してください。15秒以内ならメニューバーを開き直しても「元に戻す」または⌘Zで直前の操作を戻せます。メイン画面と取り消し期限を共有し、復元先が埋まっていれば上書きしません。期限後や終了後はFinderでゴミ箱を確認してください。
-- ↑↓で選び、Enterで緑を移動、黄を展開します。赤は移動できません。Escで選択を解除し、⌘Rで再計測します。Undoの受付中は再計測を保留します。
-- 「実パス付き」と表示されたボタンとMarkdown保存には実パスが入ります。外部に渡すときは「パスを伏せてコピー」（⌘C）か容量レシートを使ってください。コピー後の同期や履歴はOSとクリップボード管理アプリの設定に従います。
+The first launch lets you practice with a 4 MB file. After that, rebuildable items go to the Trash without a confirmation, so finish any work in the related tool first. Press **Undo** or <kbd>⌘</kbd> <kbd>Z</kbd> within 15 seconds to put them back. Free space increases after you empty the Trash.
 
-## 毎日の片付けをAIに相談する
+### Developer files
 
-起動中は前回の計測から24時間ごとに、Mac内で片付け候補を更新します。自動削除、AIへの自動送信、外部サービスの定期実行はありません。AIを利用しなくても、メニューバーからそのまま片付けられます。
+Open **Developer files** at the top of the list to clean up leftovers from older projects.
 
-### Claude・ChatGPT・Grokで相談する
+<p align="center"><img src="docs/developer-files.png" width="560" alt="Developer files sheet with old build outputs and a simulator"></p>
 
-1. 初回の練習を終え、メニューバーの「AIに相談」を押します。移動できる項目があるときに表示されます。
-2. 相談先を選ぶと依頼文をコピーし、そのサービスのトップページをブラウザで開きます。URLには計測情報を付けません。「依頼文だけコピー」ならサイトも開きません。
-3. 依頼文を貼り付け、必要なら「今日はXcodeを残して」などの条件を加えて送信します。
-4. AIの回答をコピーし、WhatGrewで「回答を読み込む」を押します。回答中の `WHATGREW1` で始まる1行から、今回の提案IDと候補IDだけを読み取ります。AIが見送りを勧めたら、そのまま閉じてください。
-5. 名前、容量、再取得の影響を確認し、「この○件をゴミ箱へ」か「見送る」を選びます。移動後15秒間は取り消せます。
+| Item | When it appears | How it is removed |
+| --- | --- | --- |
+| Build outputs in Git worktrees: `build`, `.dart_tool`, `ios/Pods`, `android/.gradle` | Ignored by Git, no tracked files, and no source or output changed in the past 24 hours | To the Trash, one by one or together. Undo for 15 seconds |
+| Xcode `Build` folders in DerivedData | Nothing changed in the past 24 hours | Same as above |
+| Xcode simulators | Shut down and last used at least 24 hours ago | Deleted one at a time after a confirmation. **Its apps and data are deleted too, and this cannot be undone** |
 
-**共有する情報**は再生成できる候補の名前・固定ID・容量・7日間の増減・再生成の影響と、計測時刻・提案ID・期限です。実パス、プロジェクト名、黄・赤、練習用データは依頼文に含めません。AIに渡した内容は利用先で処理されます。メイン画面の「AIに渡すログをコピー（実パス付き）」には実パスが入るので、外部への相談にはメニューバーの依頼文を使ってください。
+WhatGrew checks every condition again just before it removes anything. If something changed or is in use, the item stays where it is.
 
-### Codex・Claude Codeから呼び出す（任意）
+## Keyboard
 
-1. 同じMacで `sh bundle.sh` の後に `sh install-agent.sh` を実行します。コマンドを `~/.local/bin/whatgrew` に、共通スキルを `~/.agents/skills/whatgrew` と `~/.claude/skills/whatgrew` にリンクします。既存の別のファイルは上書きしません。リンク元のフォルダは移動しないでください。
-2. WhatGrewのメイン画面の「…」で「ローカルAIコマンドを許可」をオンにします。有効な間は同じログインセッションのプロセスから上記の情報を取得できます。クラウド型エージェントで呼び出すと、そのサービスに情報が渡ります。
-3. 新しい会話で「WhatGrewで今日の片付け。Xcodeは残して」と頼みます。Codexでは `$whatgrew`、Claude Codeでは `/whatgrew` でも呼び出せます。AIが選んだ候補がWhatGrewの「AIの提案」に表示されます。確認後の操作は手順5と同じです。連携を止めるには設定をオフにします。
+| Key | Action |
+| --- | --- |
+| <kbd>↑</kbd> <kbd>↓</kbd> | Select an item |
+| <kbd>Return</kbd> | Move a rebuildable item to the Trash, or expand one to review |
+| <kbd>⌘</kbd> <kbd>Z</kbd> | Undo the last move |
+| <kbd>⌘</kbd> <kbd>R</kbd> | Scan again |
+| <kbd>⌘</kbd> <kbd>C</kbd> | Copy a log with paths hidden |
 
-### エージェント用コマンド
+Themes, language (English or Japanese), sound and haptics are in the **…** menu.
 
-起動中のWhatGrewにローカルで問い合わせます。同じログインセッションのプロセスが利用できます。再スキャンやファイル操作を指示する機能はありません。
+## Privacy
+
+Measurements stay in a SQLite file on your Mac. WhatGrew makes no network requests and never removes anything on its own.
+
+If you want a second opinion, **Ask AI** (✦) copies a request for Claude, ChatGPT or Grok. You paste it yourself. The request contains tool names, sizes, 7-day changes and rebuild costs, but no file paths or project names. Developer files, npx and Gradle are left out. The **Copy AI log with full paths** button does include your paths, so keep that log on your Mac.
+
+<details>
+<summary><strong>Use it from Codex or Claude Code</strong></summary>
+
+1. Run `sh bundle.sh`, then `sh install-agent.sh`. This links the `whatgrew` command to `~/.local/bin` and the skill to `~/.agents/skills` and `~/.claude/skills`. Existing files are not overwritten. Keep the cloned folder in place.
+2. In the **…** menu, turn on **Allow local AI commands**. While it is on, processes in your login session can read the information listed above.
+3. Ask your agent to “tidy up with WhatGrew today, but keep Xcode”. Its suggestions appear in WhatGrew, and you decide whether to move them.
 
 ```sh
 ~/.local/bin/whatgrew --daily-plan
 ~/.local/bin/whatgrew --review "$plan_id" uv npm
 ```
 
-1行目が `ready` のとき、`plan.id` のUUIDを `plan_id` に、選んだ `plan.items[].id` だけを2行目の末尾に指定します。`reviewing` は確認画面を開いた状態です。新しい依頼を取得したときに残り5分未満なら提案IDを更新します。発行から10分後、計測から24時間後、再計測、見送り、移動のいずれかで提案は失効します。移動時は対象の同一性と候補直下の更新日時も照合します。深い階層にある全ファイルの変更を検出するものではありません。許可がオフなら `disabled`、起動していなければ `unavailable`、練習中は `tutorial`、操作中や取り消し待ちは `busy`、古い計測は `stale`、候補なしは `empty` です。
+Neither command can scan or move files. Status values and expiry rules are in the [Japanese README](docs/README.ja.md#エージェント用コマンド).
 
-## 設計上の判断
+</details>
 
-- 起動時に24時間以内の計測があれば再利用します。常駐中は前回から24時間後と手動操作時に計測します。スリープ中は次に実行できる時点まで遅れます。新規インストールでは `~/Library/Application Support/WhatGrew/measurements.sqlite` に保存します。設定値と初回案内の状態はUserDefaultsに保存します。
-- 旧版（Omoi）からの更新では設定を引き継ぎます。新しい保存先にデータベースがなく、旧版の履歴がある場合は、元のファイルをそのまま使います。
-- 今週の増分は最後の計測から168時間以内で最も古い比較可能な値との差です。初回は「計測中」です。未検出は0、読取失敗は欠測とし、保護項目を含む全ルールで差を合計します。1 GB以上の純増でメニューバーに表示します。移動直後は緑と黄の整理対象合計だけを更新し、週次値と空き容量は次の計測まで保持します。
-- 割当ブロック数を集計し、同じルール内のハードリンクを一度だけ数えます。APFSクローンや異なるルール間の共有分には重複があり、実際に空く容量とは差が出ます。
-- `Sources/WhatGrew/rules/*.yaml` はYAML 1.2のJSON互換形式です。緑の追加には Safety.swift の許可リスト更新も必要です。移動前に親と対象のデバイス・inode、保護名、使用中のファイルを確認します。コマンド欄はログ用で、WhatGrewは実行しません。
-- 使用中の検査にはOS標準の `lsof` を使います。アクセス制限やネットワークボリュームの警告がある場合も、安全のため移動を見送ります。検査後にファイルが開かれる競合や、OSが開示しないプロセスまで完全には検出できません。保護領域が読めない場合はアクセス権を確認してください。アプリは権限を自動変更しません。
+<details>
+<summary><strong>How it measures and protects files</strong></summary>
 
-## 開発とテスト
+- The 7-day change compares the latest scan with the oldest comparable one in the past 168 hours. WhatGrew scans at launch, every 24 hours, and when you ask.
+- Sizes count allocated blocks, and hard links within one item count once. APFS clones can make the space you get back smaller than shown.
+- Before a move, WhatGrew checks the folder’s identity (device and inode), protected names such as `.env` and `.git`, and open files with `lsof`. A file opened in the instant after that check may be missed.
+- If a protected file is mixed into the npx or Gradle cache, WhatGrew offers the clean subfolders of 50 MB or more, up to 12 per cache.
+- Developer files may already be counted in another item, so they are not added to the total.
+- Worktrees are searched in `~/worktrees`, `~/.codex/worktrees`, `~/.t3/worktrees` and the `.claude/worktrees` folder of projects in `~/development` and `~/dev`. To add other folders in your home folder, run `defaults write org.omoiapp.Omoi projectFolders -array work src` and scan again. Items in `~/.claude/worktrees` are shown for review only.
+- After you move some files and restart WhatGrew, other leftovers in the same folder may stay off the list for up to 24 hours because the folder itself has just changed. Xcode DerivedData as a whole may also be unavailable for bulk cleanup during that time.
+
+</details>
+
+<details>
+<summary><strong>Development</strong></summary>
 
 ```sh
 swift build
 swift test
 ```
 
-テストでは一時ディレクトリと練習用ファイルを実際のゴミ箱に移します。ゴミ箱は空にしません。画面テストには架空の容量を使います。画像を保存するには `WHATGREW_TEST_OUTPUT="$PWD/.build" swift test` を実行してください。
+The tests move temporary files to the real Trash and never empty it. Set `WHATGREW_TEST_OUTPUT="$PWD/.build"` to save screenshots with sample sizes. The icon and cat frames come from `python3 Packaging/icon.py` (requires Pillow).
 
-不具合を報告する際は、macOSのバージョンと再現手順を添えてください。実パス付きのログや認証情報は貼らないでください。
+When [reporting a bug](https://github.com/yootaki/whatgrew/issues), include your macOS version and steps to reproduce it. Do not paste logs with full paths or credentials.
 
-## License
+</details>
 
-[MIT License](LICENSE)
+---
+
+[MIT License](LICENSE) · © 2026 yootaki
