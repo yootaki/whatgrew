@@ -50,7 +50,7 @@ extension SafetyTests {
     let fm = FileManager.default
     let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try fm.createDirectory(at: root, withIntermediateDirectories: false)
-    defer { try? fm.trashItem(at: root, resultingItemURL: nil) }
+    defer { try? fm.removeItem(at: root) }
     let file = root.appendingPathComponent("data")
     try Data([1]).write(to: file)
     let handle = try FileHandle(forReadingFrom: file)

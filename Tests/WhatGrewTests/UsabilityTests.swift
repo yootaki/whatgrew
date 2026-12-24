@@ -94,7 +94,7 @@ final class UsabilityTests: XCTestCase {
   @MainActor func testPracticeAndBulkUseConsistentTargets() throws {
     let model = Model()
     let file = try Practice.create()
-    defer { try? file.finish() }
+    defer { file.discard() }
     let rule = try XCTUnwrap(Rule.load().first { $0.id == "uv" })
     let row = Row(Sample(rule: rule, bytes: 12_000_000, delta: nil, ticket: file.ticket))
     model.rows = [row, Row(dummy: file)]
@@ -108,7 +108,7 @@ final class UsabilityTests: XCTestCase {
 
   @MainActor func testReturnRequiresListFocus() throws {
     let file = try Practice.create()
-    defer { try? file.finish() }
+    defer { file.discard() }
     let row = Row(dummy: file)
     XCTAssertNil(MainView.returnTarget([row], selected: row.id, focused: false))
     XCTAssertNil(MainView.returnTarget([row], selected: "missing", focused: true))
@@ -152,7 +152,7 @@ extension UsabilityTests {
   @MainActor func testScanAndPracticeMessages() async throws {
     let model = Model()
     let file = try Practice.create()
-    defer { try? file.finish() }
+    defer { file.discard() }
     var heard = [String]()
     model.announce = { heard.append($0) }
     model.busy = true

@@ -62,7 +62,7 @@ extension MotionTests {
       100_000_000,
     ]
     let fixture = try Practice.create()
-    defer { try? fixture.finish() }
+    defer { fixture.discard() }
     let before = try zip(["uv", "xcode", "npm", "pip", "codex", "cursor", "ssh"], sizes).map {
       id, size in
       Row(

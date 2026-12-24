@@ -10,7 +10,7 @@ final class HistoryTests: XCTestCase {
     let legacy = support.appendingPathComponent("Omoi", isDirectory: true)
     let current = support.appendingPathComponent("WhatGrew", isDirectory: true)
     try fm.createDirectory(at: legacy, withIntermediateDirectories: true)
-    defer { try? fm.trashItem(at: support, resultingItemURL: nil) }
+    defer { try? fm.removeItem(at: support) }
     XCTAssertEqual(History.dataFolder(in: support), current)
     let filename = "measurements.sqlite"
     try Measurements(legacy.appendingPathComponent(filename)).save(["uv": 120], at: 100)
@@ -25,7 +25,7 @@ final class HistoryTests: XCTestCase {
   func testWeeklyWindowAndPersistentCache() throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-    defer { try? FileManager.default.trashItem(at: folder, resultingItemURL: nil) }
+    defer { try? FileManager.default.removeItem(at: folder) }
     let url = folder.appendingPathComponent("test.sqlite")
     let day: Double = 86400
     let start = 100 * day
@@ -48,7 +48,7 @@ final class HistoryTests: XCTestCase {
     let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     XCTAssertNil(try DiskUsage.measure(root))
     try fm.createDirectory(at: root, withIntermediateDirectories: false)
-    defer { try? fm.trashItem(at: root, resultingItemURL: nil) }
+    defer { try? fm.removeItem(at: root) }
     let file = root.appendingPathComponent(".hidden")
     try Data(repeating: 1, count: 32768).write(to: file)
     try fm.linkItem(at: file, to: root.appendingPathComponent("duplicate"))

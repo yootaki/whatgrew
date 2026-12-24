@@ -137,7 +137,9 @@ extension Model {
     }
     let plan = DailyPlan(rows: eligible, measuredAt: date, now: now)
     guard !plan.items.isEmpty else { return AgentReply(status: .stale) }
+    interruptRescan()
     agentPlan = plan
+    startRescanIfReady()
     return AgentReply(status: .ready, plan: plan)
   }
 
@@ -176,6 +178,7 @@ extension Model {
     // 読み込みと移動が同じ位置に来ても、ダブルクリックの2回目を承認にしない。
     let approvableAt = now.addingTimeInterval(max(0.5, NSEvent.doubleClickInterval))
     guard approvableAt < plan.expiresAt else { return .expired }
+    interruptRescan()
     agentReview = AgentReview(id: id, expiresAt: plan.expiresAt, approvableAt: approvableAt, rows: rows)
     return .reviewing
   }
@@ -189,5 +192,6 @@ extension Model {
     guard agentReview != nil else { return }
     agentReview = nil
     agentPlan = nil
+    startRescanIfReady()
   }
 }

@@ -63,6 +63,7 @@ struct MainView: View {
     }
     @State private var showingDevelopment = false
     @State private var selected: String?
+    @State private var selectedTicket: Ticket?
     @State private var hovered: String?
     @State private var highlighted: Risk?
     @State private var expanded: Set<String> = []
@@ -175,9 +176,10 @@ struct MainView: View {
                 HStack(spacing: 14) {
                     Button(action: model.scan) {
                         if model.busy { ProgressView().controlSize(.small) }
-                        else { Label(tr("再スキャン", "Rescan"), systemImage: "arrow.clockwise").font(.callout).fixedSize() }
+                        else { RescanLabel(active: model.autoScanning).font(.callout).fixedSize() }
                     }
                     .buttonStyle(.plain).help(model.scanHelp).accessibilityLabel(tr("再スキャン", "Rescan"))
+                    .accessibilityValue(model.autoScanStatus)
                     .keyboardShortcut("r").disabled(!model.canScan)
                     options
                 }
@@ -195,27 +197,38 @@ struct MainView: View {
 
     private var options: some View {
         Menu {
-            Button(tr("パスを伏せてコピー", "Copy with paths hidden")) { model.copy(masked: true) }.keyboardShortcut("c")
-            Button(tr("ファイルに保存…", "Save to file…"), action: model.save)
-            Button(tr("容量レシート画像を書き出し…", "Export storage receipt…"), action: model.receipt)
-            Divider()
-            Button(tr("チュートリアルをやり直す", "Restart tutorial"), action: model.tutorial)
-                .disabled(model.busy || model.deadline != nil)
-            Toggle(tr("ローカルAIコマンドを許可", "Allow local AI commands"), isOn: $agentEnabled)
-            Picker(tr("テーマ", "Theme"), selection: $themeSetting) {
-                Text(tr("自動（時間帯）", "Automatic")).tag("auto")
-                ForEach(Daylight.allCases, id: \.self) { Text($0.name).tag($0.rawValue) }
-            }.pickerStyle(.menu)
-            LanguagePicker(selection: $language).pickerStyle(.menu)
-            Toggle(tr("触覚フィードバック", "Haptic feedback"), isOn: $model.haptics)
-            Toggle(tr("効果音", "Sound effects"), isOn: $model.sound)
-            Divider()
-            Button(tr("WhatGrew を終了", "Quit WhatGrew")) { NSApp.terminate(nil) }.keyboardShortcut("q").disabled(model.changingFiles)
+            optionItems
         } label: {
             Image(systemName: "ellipsis.circle").font(.title3)
         }
         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
         .accessibilityLabel(tr("その他", "More"))
+        .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) { _ in
+            model.login.refresh()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            model.login.refresh()
+        }
+    }
+
+    @ViewBuilder var optionItems: some View {
+        Button(tr("パスを伏せてコピー", "Copy with paths hidden")) { model.copy(masked: true) }.keyboardShortcut("c")
+        Button(tr("ファイルに保存…", "Save to file…"), action: model.save)
+        Button(tr("容量レシート画像を書き出し…", "Export storage receipt…"), action: model.receipt)
+        Divider()
+        Button(tr("チュートリアルをやり直す", "Restart tutorial"), action: model.tutorial)
+            .disabled(model.busy || model.deadline != nil)
+        LoginItemOptions(login: model.login, model: model)
+        Toggle(tr("ローカルAIコマンドを許可", "Allow local AI commands"), isOn: $agentEnabled)
+        Picker(tr("テーマ", "Theme"), selection: $themeSetting) {
+            Text(tr("自動（時間帯）", "Automatic")).tag("auto")
+            ForEach(Daylight.allCases, id: \.self) { Text($0.name).tag($0.rawValue) }
+        }.pickerStyle(.menu)
+        LanguagePicker(selection: $language).pickerStyle(.menu)
+        Toggle(tr("触覚フィードバック", "Haptic feedback"), isOn: $model.haptics)
+        Toggle(tr("効果音", "Sound effects"), isOn: $model.sound)
+        Divider()
+        Button(tr("WhatGrew を終了", "Quit WhatGrew")) { NSApp.terminate(nil) }.keyboardShortcut("q").disabled(model.changingFiles)
     }
 
     private var tutorial: some View {
@@ -296,7 +309,13 @@ struct MainView: View {
                 else if canTrash(row) { model.trash(row) }
                 return .handled
             }
-            .onChange(of: selected) { _, id in if let id { proxy.scrollTo(id) } }
+            .onChange(of: selected) { _, id in
+                selectedTicket = model.rows.first { $0.id == id }?.ticket
+                if let id { proxy.scrollTo(id) }
+            }
+            .onChange(of: model.rows.map(\.ticket)) { _, _ in
+                if Self.selectionReplaced(model.rows, selected: selected, ticket: selectedTicket) { selected = nil }
+            }
             .overlay {
                 if visible.isEmpty {
                     if model.scanning { ProgressView(tr("容量を計測中…", "Scanning…")) }
@@ -418,6 +437,11 @@ struct MainView: View {
         return rows.first { $0.id == selected }
     }
 
+    // 計測し直して同じ項目の実体が変わっていたら、前の選択を引き継がない。
+    static func selectionReplaced(_ rows: [Row], selected: String?, ticket: Ticket?) -> Bool {
+        rows.first { $0.id == selected }.map { $0.ticket != ticket } ?? false
+    }
+
     private func move(_ direction: Int) {
         guard !model.rows.isEmpty else { return }
         let end = model.rows.count - 1
@@ -430,12 +454,13 @@ struct MainView: View {
     }
 
     private var actions: some View {
-        HStack {
-            Button(action: model.trashAll) {
+        let targets = model.menuTargets
+        return HStack {
+            Button { model.trashAll(targets) } label: {
                 Label(model.bulkTitle, systemImage: "trash")
             }
             .buttonStyle(ActionStyle(primary: true))
-            .disabled(model.busy || model.step != 0 || model.menuTargets.isEmpty)
+            .disabled(model.busy || model.step != 0 || targets.isEmpty)
             Spacer()
             Button { model.copy() } label: {
                 Label(tr("AIログをコピー（実パス付き）", "Copy AI log with full paths"), systemImage: "doc.on.doc")

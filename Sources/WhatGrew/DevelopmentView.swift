@@ -17,9 +17,10 @@ struct DevelopmentView: View {
           .buttonStyle(ActionStyle(compact: true, outline: theme.colors.ink))
           .disabled(!model.canScan).help(model.canScan ? tr("検索先を編集", "Edit search folders") : model.scanHelp)
         Button(action: model.scan) {
-          Label(tr("再スキャン", "Rescan"), systemImage: "arrow.clockwise")
+          RescanLabel(active: model.autoScanning)
         }
         .buttonStyle(ActionStyle(compact: true, outline: theme.colors.ink))
+        .accessibilityLabel(tr("再スキャン", "Rescan")).accessibilityValue(model.autoScanStatus)
         .keyboardShortcut("r").disabled(!model.canScan).help(model.scanHelp)
         Button(tr("閉じる", "Done")) { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(ActionStyle())
       }

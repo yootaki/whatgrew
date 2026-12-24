@@ -52,7 +52,15 @@ import UniformTypeIdentifiers
       UserDefaults.standard.set(sound, forKey: "sound")
     }
   }
-  private let history = History()
+  typealias Scanner = @MainActor (Bool, DirectoryChanges) async throws -> Snapshot
+  let scanner: Scanner?
+  let now: () -> Date
+  private let wait: (TimeInterval) async -> Void
+  let login: LoginItem
+  @Published var autoTask: Task<Void, Never>?
+  var rescanPending = false
+  var terminating = false
+  var planExpiry: Task<Void, Never>?
   private var dummy: Practice?
   static let undoInterval: TimeInterval = 15
   private enum UndoEntry {
@@ -81,23 +89,27 @@ import UniformTypeIdentifiers
   }
 
   private struct UndoGroup {
+    let id = UUID()
     let until: Date
     let moved: [UndoEntry]
   }
 
   private var undoStack: [UndoGroup] = []
   private var pausedAt: Date?
-  private var directoryChanges = DirectoryChanges()
+  private(set) var directoryChanges = DirectoryChanges()
   private let home: URL
   private let simulators: SimulatorControl
 
-  convenience init() {
-    self.init(home: FileManager.default.homeDirectoryForCurrentUser, simulators: .init())
-  }
-
-  init(home: URL, simulators: SimulatorControl) {
+  init(home: URL = FileManager.default.homeDirectoryForCurrentUser, simulators: SimulatorControl = .init(),
+       now: @escaping () -> Date = Date.init,
+       wait: @escaping (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) },
+       scanner: Scanner? = nil, login: LoginItem = .inactive) {
     self.home = home
     self.simulators = simulators
+    self.now = now
+    self.wait = wait
+    self.scanner = scanner
+    self.login = login
   }
 
   private var message: Task<Void, Never>?
@@ -159,12 +171,16 @@ import UniformTypeIdentifiers
 
   func scan() { refresh(force: true) }
   func refresh(force: Bool) {
-    guard canScan else { return }
+    guard canScan, !terminating, force || autoTask == nil, let scanner else { return }
     busy = true
+    let previous = interruptRescan()
+    if force { rescanPending = false }
     Task {
-      defer { busy = false }
+      await previous?.value
+      defer { busy = false; startRescanIfReady() }
       do {
-        let result = try await history.scan(force: force, changes: directoryChanges)
+        let result = try await scanner(force, directoryChanges)
+        if !result.fromCache { rescanPending = false }
         refreshFreeSpace()
         display(result)
         feedback.weight(total)
@@ -175,7 +191,7 @@ import UniformTypeIdentifiers
       } catch { scanDidFail() }
     }
   }
-  func display(_ result: Snapshot) {
+  func display(_ result: Snapshot, preservingOrder: Bool = false) {
     if scanFailed || notice == skippedNotice {
       message?.cancel()
       messageText = nil
@@ -184,14 +200,22 @@ import UniformTypeIdentifiers
     historyUnavailable = result.historyUnavailable
     skippedItems = result.skippedItems
     skippedCount = result.skipped
-    development = result.development
+    development = preservingOrder ? Self.keepingOrder(result.development, after: development) : result.development
+    let previous = preservingOrder ? rows : []
     trend = result.trend
     date = result.date
-    rows = rows.filter(\.practice) + result.rows.map(Row.init)
+    let fresh = rows.filter(\.practice) + result.rows.map(Row.init)
     beat = nil
     movedBytes = 0
     delta = result.totalDelta
-    sortRows()
+    if preservingOrder {
+      rows = [Risk.green, .yellow, .red].flatMap { risk in
+        Self.keepingOrder(fresh.filter { $0.risk == risk }, after: previous.filter { $0.risk == risk })
+      }
+    } else {
+      rows = fresh
+      sortRows()
+    }
   }
 
   private func sortRows() {
@@ -248,9 +272,9 @@ import UniformTypeIdentifiers
     else { return }
     move([row])
   }
-  func trashAll() {
+  func trashAll(_ displayed: [Row]? = nil) {
     guard step == 0 else { return }
-    move(menuTargets)
+    moveFromMenu(displayed ?? menuTargets)
   }
 
   var menuTargets: [Row] {
@@ -356,7 +380,9 @@ import UniformTypeIdentifiers
     guard !busy, !targets.isEmpty else { return }
     pendingIDs = Set(targets.map(\.id))
     pauseUndo()
+    let previousScan = interruptRescan()
     Task {
+      await previousScan?.value
       let (moved, failures) = await Task.detached { [changes = directoryChanges] in
         var failures = MoveFailures()
         var moved: [(Row, Receipt)] = []
@@ -396,7 +422,9 @@ import UniformTypeIdentifiers
     }
     pauseUndo()
     pendingIDs = Set(displayed.map(\.id))
+    let previousScan = interruptRescan()
     Task {
+      await previousScan?.value
       let (moved, failures, changes) = await Task.detached { [home, directoryChanges] in
         var changes = directoryChanges
         var moved: [(DevelopmentItem, Receipt)] = []
@@ -448,10 +476,13 @@ import UniformTypeIdentifiers
     }
     busy = true
     pendingIDs = [item.id]
+    let previousScan = interruptRescan()
     Task {
+      await previousScan?.value
       defer {
         busy = false
         pendingIDs.removeAll()
+        startRescanIfReady()
       }
       do {
         try await Task.detached { [simulators, home] in
@@ -460,6 +491,7 @@ import UniformTypeIdentifiers
         refreshFreeSpace()
         development.removeAll { $0.id == item.id }
         agentPlan = nil
+        requestRescan()
         show(tr("シミュレータを削除しました。", "Simulator deleted."))
       } catch let reason as SimulatorControl.Failure {
         show(reason.message)
@@ -472,9 +504,9 @@ import UniformTypeIdentifiers
   }
 
   // 確認と移動の間は取り消せないので、その時間を直前までの取り消し期限に数えない。
-  func pauseUndo(at now: Date = Date()) {
+  func pauseUndo(at time: Date? = nil) {
     expire()
-    pausedAt = now
+    pausedAt = time ?? now()
     busy = true
   }
 
@@ -483,31 +515,34 @@ import UniformTypeIdentifiers
     max(0, deadline.timeIntervalSince(pausedAt ?? now))
   }
 
-  func resumeUndo(at now: Date = Date()) {
+  func resumeUndo(at time: Date? = nil) {
     busy = false
     guard let start = pausedAt else { return }
     pausedAt = nil
-    let elapsed = max(0, now.timeIntervalSince(start))
+    let elapsed = max(0, (time ?? now()).timeIntervalSince(start))
     undoStack = undoStack.map { UndoGroup(until: $0.until.addingTimeInterval(elapsed), moved: $0.moved) }
     expire()
-    for group in undoStack { scheduleExpiry(group.until) }
+    undoStack.forEach(scheduleExpiry)
   }
 
-  private func scheduleExpiry(_ until: Date) {
-    Task {
-      try? await Task.sleep(for: .seconds(max(0, until.timeIntervalSinceNow)))
-      expire()
+  // 途中で時計が戻っても、実時間で待ち終えたまとまりだけを期限切れにする。
+  private func scheduleExpiry(_ group: UndoGroup) {
+    let delay = min(Self.undoInterval, max(0, group.until.timeIntervalSince(now())))
+    Task { [weak self, wait] in
+      await wait(delay)
+      self?.checkExpiry(elapsed: group.id)
     }
   }
 
   private func finishMove(_ moved: [UndoEntry], failures: MoveFailures) {
+    defer { startRescanIfReady() }
     resumeUndo()
     pendingIDs.removeAll()
     if !moved.isEmpty {
-      let until = Date().addingTimeInterval(Self.undoInterval)
-      undoStack.append(UndoGroup(until: until, moved: moved))
+      let group = UndoGroup(until: now().addingTimeInterval(Self.undoInterval), moved: moved)
+      undoStack.append(group)
       expire()
-      scheduleExpiry(until)
+      scheduleExpiry(group)
       let amount = moved.reduce(Int64(0)) { $0 + $1.bytes }
       let value = capacity(amount)
       show(tr("\(value) をゴミ箱に移動しました", "\(value) moved to Trash"))
@@ -538,19 +573,29 @@ import UniformTypeIdentifiers
     return messages.joined(separator: "\n")
   }
 
-  private func expire() {
+  private func expire(elapsed: UUID? = nil) {
     guard pausedAt == nil else { return }
-    undoStack.removeAll { $0.until <= Date() || $0.moved.isEmpty }
+    let time = now()
+    let over = undoStack.filter { $0.until <= time || $0.id == elapsed }
+    if over.contains(where: { $0.moved.contains { !$0.practice } }) { rescanPending = true }
+    undoStack.removeAll { group in group.moved.isEmpty || over.contains { $0.id == group.id } }
     deadline = undoStack.last?.until
+  }
+
+  func checkExpiry(elapsed: UUID? = nil) {
+    expire(elapsed: elapsed)
+    startRescanIfReady()
   }
 
   func undo() async {
     guard !busy else { return }
+    defer { startRescanIfReady() }
     expire()
     guard let group = undoStack.last else { return }
     // 復元中の期限切れ処理を止め、再試行には元の期限を使う。
-    pausedAt = Date()
+    pausedAt = now()
     busy = true
+    await interruptRescan()?.value
     let (successes, retry, changes) = await Task.detached { [directoryChanges] in
       var changes = directoryChanges
       var successes = [UndoEntry]()
@@ -584,6 +629,7 @@ import UniformTypeIdentifiers
     busy = false
     restoredDeadline = retry.isEmpty ? group.until : nil
     expire()
+    undoStack.forEach(scheduleExpiry)
     guard retry.count < group.moved.count else { return }
     if retry.isEmpty {
       messageText = nil
@@ -608,6 +654,8 @@ import UniformTypeIdentifiers
 
   func tutorial() {
     guard !busy else { return }
+    interruptRescan()
+    defer { startRescanIfReady() }
     beat = nil
     clearPractice()
     do {
@@ -646,6 +694,7 @@ import UniformTypeIdentifiers
     guard !busy else { return }
     clearPractice()
     step = 0
+    startRescanIfReady()
   }
   func copy(masked: Bool = false, row: Row? = nil) {
     let log = Report.text(row.map { [$0] } ?? rows, masked: masked, date: date, free: free)

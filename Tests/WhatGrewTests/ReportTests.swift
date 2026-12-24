@@ -60,7 +60,7 @@ extension ReportTests {
   func testEligibleAndReviewCommandsRemainAvailable() throws {
     let rules = try Rule.load()
     let file = try Practice.create()
-    defer { try? file.finish() }
+    defer { file.discard() }
     for id in ["pip", "codex"] {
       let rule = try XCTUnwrap(rules.first { $0.id == id })
       let row = Row(Sample(rule: rule, bytes: 100, delta: nil, ticket: id == "pip" ? file.ticket : nil))
