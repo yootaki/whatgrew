@@ -1,3 +1,5 @@
+import AlmostDesign
+import Combine
 import SwiftUI
 
 @main @MainActor final class WhatGrewApp: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSWindowDelegate {
@@ -7,6 +9,10 @@ import SwiftUI
   private var status: NSStatusItem!
   private let popover = NSPopover()
   private var window: NSWindow?
+  private let artwork = DockArtwork(sprite: Sprites.box.first)
+  private var updates: AnyCancellable?
+  private var settings: NSWindow?
+  private var japaneseMenu = false
   private var daily: Timer?
   private var agentPort: CFMessagePort?
   static func main() {
@@ -20,10 +26,13 @@ import SwiftUI
     let app = NSApplication.shared
     let delegate = WhatGrewApp()
     app.delegate = delegate
-    app.setActivationPolicy(.accessory)
+    app.setActivationPolicy(.regular)
     withExtendedLifetime(delegate) { app.run() }
   }
   func applicationDidFinishLaunching(_ notification: Notification) {
+    let event = NSAppleEventManager.shared().currentAppleEvent
+    let login = event?.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue
+      == AEKeyword(keyAELaunchedAsLogInItem)
     let older = LaunchPolicy.closeOlderBuilds()
     Task {
       for _ in 0..<200 where older.contains(where: { !$0.isTerminated }) {
@@ -34,11 +43,11 @@ import SwiftUI
         NSApp.terminate(nil)
         return
       }
-      start()
+      start(login: login)
     }
   }
 
-  private func start() {
+  private func start(login: Bool) {
     status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     if let button = status.button { model.feedback.attach(button) }
     status.button?.imagePosition = .imageLeading
@@ -48,9 +57,14 @@ import SwiftUI
     popover.behavior = .transient
     popover.delegate = self
     popover.contentViewController = NSHostingController(
-      rootView: Popover(model: model) { [weak self] in self?.open() }.environment(\.liveGlass, true))
+      rootView: Popover(model: model, open: { [weak self] in self?.open() },
+                        showSettings: { [weak self] in self?.showSettings() }).environment(\.liveGlass, true))
     model.onUpdate = { [weak self] in self?.schedule() }
-    if !UserDefaults.standard.bool(forKey: "guided") { open() }
+    installMenu()
+    updates = artwork.observe { [weak self] in
+      if self?.japaneseMenu != usesJapanese { self?.installMenu() }
+    }
+    if LaunchPolicy.showWindow(login: login, guided: UserDefaults.standard.bool(forKey: "guided")) { open() }
     model.scan()
     agentPort = AgentBridge.start()
     schedule()
@@ -103,7 +117,7 @@ import SwiftUI
     popover.performClose(nil)
     if window == nil {
       let panel = NSWindow(
-        contentViewController: NSHostingController(rootView: MainView(model: model).environment(\.liveGlass, true)))
+        contentViewController: NSHostingController(rootView: MainView(showSettings: { [weak self] in self?.showSettings() }, model: model).environment(\.liveGlass, true)))
       panel.styleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
       panel.titlebarAppearsTransparent = true
       panel.title = "WhatGrew"
@@ -153,6 +167,8 @@ enum AppIdentity {
 }
 
 enum LaunchPolicy {
+  static func showWindow(login: Bool, guided: Bool) -> Bool { !login || !guided }
+
   private static let builds = [
     "WhatGrew.app": AppIdentity.bundleID,
     "Omoi.app": AppIdentity.bundleID,
@@ -184,5 +200,73 @@ enum LaunchPolicy {
       other.terminate()
     }
     return older
+  }
+}
+
+extension WhatGrewApp {
+  @objc private func showSettings() {
+    guard model.agentReview == nil else { return }
+    popover.performClose(nil)
+    if settings == nil {
+      let model = self.model
+      let view = AlmostSettings(artwork: artwork, close: { [weak self] in self?.settings?.close() }) {
+        FeedbackSettings(model: model)
+      }
+      let host = NSHostingController(rootView: view)
+      host.safeAreaRegions = []
+      let panel = NSPanel(contentViewController: host)
+      panel.title = tr("設定", "Settings")
+      panel.styleMask = [.titled, .closable, .fullSizeContentView]
+      panel.titleVisibility = .hidden
+      panel.titlebarAppearsTransparent = true
+      for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+        panel.standardWindowButton(button)?.isHidden = true
+      }
+      panel.isMovableByWindowBackground = true
+      panel.isReleasedWhenClosed = false
+      panel.isOpaque = false
+      panel.backgroundColor = .clear
+      panel.center()
+      settings = panel
+    }
+    NSApp.activate(ignoringOtherApps: true)
+    settings?.makeKeyAndOrderFront(nil)
+  }
+
+  private func installMenu() {
+    japaneseMenu = usesJapanese
+    let bar = NSMenu()
+    func submenu(_ title: String) -> NSMenu {
+      let menu = NSMenu(title: title)
+      bar.addItem(withTitle: title, action: nil, keyEquivalent: "").submenu = menu
+      return menu
+    }
+    let app = submenu("WhatGrew")
+    app.addItem(withTitle: tr("設定…", "Settings…"), action: #selector(showSettings), keyEquivalent: ",").target = self
+    app.addItem(.separator())
+    app.addItem(withTitle: tr("WhatGrew を隠す", "Hide WhatGrew"), action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+    app.addItem(withTitle: tr("WhatGrew を終了", "Quit WhatGrew"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+    let edit = submenu(tr("編集", "Edit"))
+    edit.addItem(withTitle: tr("カット", "Cut"), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+    edit.addItem(withTitle: tr("コピー", "Copy"), action: #selector(NSText.copy(_:)), keyEquivalent: "")
+    edit.addItem(withTitle: tr("ペースト", "Paste"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+    edit.addItem(withTitle: tr("すべて選択", "Select All"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+    let windows = submenu(tr("ウインドウ", "Window"))
+    windows.addItem(withTitle: tr("閉じる", "Close"), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+    NSApp.mainMenu = bar
+    NSApp.windowsMenu = windows
+  }
+}
+
+private struct FeedbackSettings: View {
+  @ObservedObject var model: Model
+  @AppStorage(AppLanguage.key) var language = AppLanguage.system
+
+  var body: some View {
+    Divider()
+    VStack(alignment: .leading, spacing: 10) {
+      Toggle(tr("触覚フィードバック", "Haptic feedback"), isOn: $model.haptics)
+      Toggle(tr("効果音", "Sound effects"), isOn: $model.sound)
+    }.frame(maxWidth: .infinity, alignment: .leading).id(language)
   }
 }

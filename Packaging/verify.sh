@@ -13,7 +13,7 @@ value() { plutil -extract "$1" raw -o - "$plist"; }
 [ "$(value LSMinimumSystemVersion)" = 14.0 ] || fail "最低対応OS"
 [ "$(value CFBundleIconFile)" = AppIcon.icns ] || fail "CFBundleIconFile"
 [ "$(value CFBundleExecutable)" = WhatGrew ] && [ -x "$executable" ] || fail "実行ファイル"
-[ "$(value LSUIElement)" = true ] || fail "メニューバー常駐"
+[ "$(value LSUIElement)" = false ] || fail "Dock 表示"
 codesign --verify --strict --verbose "$app"
 
 swift - "$resources/AppIcon.icns" <<'SWIFT'

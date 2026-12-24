@@ -1,10 +1,10 @@
+import AlmostDesign
 import SwiftUI
 
 enum Palette {
-    // Pomemo と共通の配色。
-    static let action = Color(red: 0.02, green: 0.24, blue: 0.94)
-    static let sky = Color(red: 0.62, green: 0.78, blue: 1)
-    static let sun = Color(red: 1, green: 0.84, blue: 0)
+    static let action = AlmostPalette.action
+    static let sky = AlmostPalette.sky
+    static let sun = AlmostPalette.sun
 
     static func surface(_ scheme: ColorScheme) -> Color {
         scheme == .dark ? Color(white: 0.165) : .white

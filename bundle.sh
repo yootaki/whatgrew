@@ -51,7 +51,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleDevelopmentRegion</key><string>ja</string>
 <key>CFBundleLocalizations</key><array><string>ja</string><string>en</string></array>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
-<key>LSUIElement</key><true/>
+<key>LSUIElement</key><false/>
 </dict></plist>
 PLIST
 codesign --force --options runtime --sign - "$app"
