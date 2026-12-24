@@ -12,6 +12,8 @@ A small cat in a box sits in your menu bar and watches how much space Xcode, npm
 
 WhatGrew shares its cat, colors and four time-of-day themes with [Pomemo Notch](https://github.com/yootaki/pomemo-notch), a focus timer for your Mac’s notch.
 
+While running, WhatGrew appears in the Dock and menu bar. Click the gear or press **⌘,** to match the Dock icon to the theme or keep it white or black. See the [almost design system](docs/almost.md).
+
 <p align="center"><img src="docs/window.png" width="640" alt="WhatGrew window listing tools by size, with a Trash button for each rebuildable cache"></p>
 
 <p align="center"><sub>Sizes in the screenshots are sample data.</sub></p>

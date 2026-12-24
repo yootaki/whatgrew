@@ -2,8 +2,10 @@
 import PackageDescription
 let package = Package(
     name: "WhatGrew", platforms: [.macOS(.v14)],
+    products: [.library(name: "AlmostDesign", targets: ["AlmostDesign"])],
     targets: [
-        .executableTarget(name: "WhatGrew", resources: [.copy("rules"), .copy("sprites")]),
-        .testTarget(name: "WhatGrewTests", dependencies: ["WhatGrew"])
+        .target(name: "AlmostDesign"),
+        .executableTarget(name: "WhatGrew", dependencies: ["AlmostDesign"], resources: [.copy("rules"), .copy("sprites")]),
+        .testTarget(name: "WhatGrewTests", dependencies: ["WhatGrew", "AlmostDesign"])
     ]
 )

@@ -1,3 +1,4 @@
+import Combine
 import XCTest
 @testable import WhatGrew
 
@@ -61,7 +62,11 @@ final class DevelopmentCleanupTests: XCTestCase {
   }
 
   @MainActor private func waitForMove(_ model: Model) async throws {
-    for _ in 0..<500 where model.busy { try await Task.sleep(for: .milliseconds(20)) }
+    guard model.busy else { return }
+    let done = expectation(description: "ファイル移動の完了")
+    let observation = model.$busy.first(where: { !$0 }).sink { _ in done.fulfill() }
+    defer { observation.cancel() }
+    await fulfillment(of: [done], timeout: 60)
     XCTAssertFalse(model.busy)
   }
 

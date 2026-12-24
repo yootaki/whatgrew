@@ -53,6 +53,7 @@ struct WindowAppearance: NSViewRepresentable {
 }
 
 struct MainView: View {
+    var showSettings: () -> Void = {}
     private var scheme: ColorScheme { theme.scheme }
     @AppStorage(AppLanguage.key) private var language = AppLanguage.system
     @ObservedObject var model: Model
@@ -181,6 +182,9 @@ struct MainView: View {
                     .buttonStyle(.plain).help(model.scanHelp).accessibilityLabel(tr("再スキャン", "Rescan"))
                     .accessibilityValue(model.autoScanStatus)
                     .keyboardShortcut("r").disabled(!model.canScan)
+                    Button(action: showSettings) { Image(systemName: "gearshape") }
+                        .buttonStyle(.plain).help(tr("設定", "Settings"))
+                        .accessibilityLabel(tr("設定", "Settings")).disabled(model.agentReview != nil)
                     options
                 }
                 .font(.system(size: 15, weight: .medium))
@@ -220,11 +224,6 @@ struct MainView: View {
             .disabled(model.busy || model.deadline != nil)
         LoginItemOptions(login: model.login, model: model)
         Toggle(tr("ローカルAIコマンドを許可", "Allow local AI commands"), isOn: $agentEnabled)
-        Picker(tr("テーマ", "Theme"), selection: $themeSetting) {
-            Text(tr("自動（時間帯）", "Automatic")).tag("auto")
-            ForEach(Daylight.allCases, id: \.self) { Text($0.name).tag($0.rawValue) }
-        }.pickerStyle(.menu)
-        LanguagePicker(selection: $language).pickerStyle(.menu)
         Toggle(tr("触覚フィードバック", "Haptic feedback"), isOn: $model.haptics)
         Toggle(tr("効果音", "Sound effects"), isOn: $model.sound)
         Divider()

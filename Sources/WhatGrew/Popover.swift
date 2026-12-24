@@ -27,6 +27,7 @@ struct Popover: View {
     @AppStorage(AppLanguage.key) private var language = AppLanguage.system
     @ObservedObject var model: Model
     let open: () -> Void
+    var showSettings: () -> Void = {}
     @Environment(\.accessibilityReduceMotion) private var reduced
     @AppStorage("daylightTheme") private var setting = "auto"
     @State private var now = Date()
@@ -171,6 +172,9 @@ struct Popover: View {
                 ProgressView().controlSize(.mini).accessibilityHidden(true)
             }
             Spacer(minLength: 0)
+            Button(action: showSettings) { Image(systemName: "gearshape").frame(width: 22, height: 26) }
+                .buttonStyle(.plain).accessibilityLabel(tr("設定", "Settings"))
+                .help(tr("設定", "Settings")).disabled(model.agentReview != nil)
             Button { showingInfo.toggle() } label: {
                 HStack(spacing: 3) {
                     if model.skippedCount > 0 {

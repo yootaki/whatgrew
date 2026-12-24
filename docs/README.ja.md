@@ -12,6 +12,8 @@
 
 猫と配色、時間帯で変わる4つのテーマは、ノッチで使う集中タイマー [Pomemo Notch](https://github.com/yootaki/pomemo-notch) とおそろいです。
 
+起動中はDockとメニューバーに猫が表示されます。歯車か **⌘,** で設定を開くと、Dockアイコンをテーマに合わせたり、白や黒に固定したりできます。[almostのデザインシステム](almost.md)に共通の操作をまとめています。
+
 <p align="center"><img src="window.png" width="640" alt="ツールを容量順に並べ、再生成できる項目にゴミ箱ボタンを付けたWhatGrewの画面"></p>
 
 <p align="center"><sub>画像の容量はサンプルです。</sub></p>

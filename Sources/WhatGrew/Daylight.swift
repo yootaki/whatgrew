@@ -1,19 +1,10 @@
+import AlmostDesign
 import Charts
 import SwiftUI
 
-enum Daylight: String, CaseIterable {
-    case morning, day, dusk, night
+typealias Daylight = AlmostDesign.Daylight
 
-    static func resolve(_ setting: String, hour: Int) -> Self {
-        if let fixed = Self(rawValue: setting) { return fixed }
-        switch hour {
-        case 5..<10: return .morning
-        case 10..<16: return .day
-        case 16..<19: return .dusk
-        default: return .night
-        }
-    }
-
+extension Daylight {
     var name: String {
         switch self {
         case .morning: tr("朝露", "Morning Dew")
@@ -23,16 +14,6 @@ enum Daylight: String, CaseIterable {
         }
     }
 
-    var scheme: ColorScheme { self == .morning || self == .day ? .light : .dark }
-
-    var colors: (base: Color, glow: Color, ink: Color) {
-        switch self {
-        case .morning: (.init(red: 1, green: 0.96, blue: 0.90), Palette.sun, Palette.action)
-        case .day: (.init(red: 1, green: 0.98, blue: 0.94), Palette.action, Palette.action)
-        case .dusk: (.init(red: 0.19, green: 0.16, blue: 0.18), Palette.sun, Palette.sky)
-        case .night: (.init(red: 0.08, green: 0.10, blue: 0.16), Palette.action, Palette.sky)
-        }
-    }
 }
 
 struct DaylightSurface: ViewModifier {

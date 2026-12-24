@@ -11,8 +11,13 @@ else
   echo "Usage: sh bundle.sh [--universal output-directory]" >&2
   exit 2
 fi
-swift build -c release "$@"
-bin=$(swift build -c release "$@" --show-bin-path)
+# SwiftPM が最低対応OSを SDK として記録すると、AppKit が旧式の部品を描画する。
+sdk=$(xcrun --sdk macosx --show-sdk-version)
+build_release() {
+  swift build -c release "$@" -Xlinker -platform_version -Xlinker macos -Xlinker 14.0 -Xlinker "$sdk"
+}
+build_release "$@"
+bin=$(build_release "$@" --show-bin-path)
 if [ "$#" -gt 0 ]; then
   case "$(lipo -archs "$bin/WhatGrew")" in
     "arm64 x86_64"|"x86_64 arm64") ;;
@@ -51,9 +56,9 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleDevelopmentRegion</key><string>ja</string>
 <key>CFBundleLocalizations</key><array><string>ja</string><string>en</string></array>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
-<key>LSUIElement</key><true/>
+<key>LSUIElement</key><false/>
 </dict></plist>
 PLIST
 codesign --force --options runtime --sign - "$app"
-codesign --verify --strict "$app"
+sh Packaging/verify.sh "$app" --built-with "$sdk"
 echo "$app"

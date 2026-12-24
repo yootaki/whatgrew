@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import XCTest
 
@@ -10,7 +11,11 @@ final class MenuCleanupTests: XCTestCase {
   }
 
   @MainActor private func waitForMove(_ model: Model) async throws {
-    for _ in 0..<200 where model.busy { try await Task.sleep(for: .milliseconds(10)) }
+    guard model.busy else { return }
+    let done = expectation(description: "ファイル移動の完了")
+    let observation = model.$busy.first(where: { !$0 }).sink { _ in done.fulfill() }
+    defer { observation.cancel() }
+    await fulfillment(of: [done], timeout: 60)
     XCTAssertFalse(model.busy)
   }
 
