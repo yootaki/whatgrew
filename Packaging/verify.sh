@@ -3,6 +3,26 @@
 set -eu
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd -P)
 app=${1:?WhatGrew.app のパスを指定してください}
+shift
+expected_sdk=""
+universal=false
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --built-with)
+      [ "$#" -ge 2 ] || { echo "検査失敗: --built-with に SDK バージョンを指定してください" >&2; exit 1; }
+      expected_sdk=$2
+      shift 2
+      ;;
+    --universal)
+      universal=true
+      shift
+      ;;
+    *)
+      echo "検査失敗: 不明なオプション $1" >&2
+      exit 2
+      ;;
+  esac
+done
 plist="$app/Contents/Info.plist"
 resources="$app/Contents/Resources"
 executable="$app/Contents/MacOS/WhatGrew"
@@ -16,10 +36,11 @@ value() { plutil -extract "$1" raw -o - "$plist"; }
 [ "$(value LSUIElement)" = false ] || fail "Dock 表示"
 codesign --verify --strict --verbose "$app"
 # 別のMacで配布物を検証する場合は、検証側のSDKとの一致を求めない。
-if [ "${2:-}" = --built-with ]; then
-  expected_sdk=${3:?SDK バージョンを指定してください}
+if [ -n "$expected_sdk" ]; then
   for arch in $(lipo -archs "$executable"); do
-    actual=$(xcrun vtool -arch "$arch" -show-build "$executable" | awk '$1 == "sdk" {print $2}')
+    build_info=$(xcrun vtool -arch "$arch" -show-build "$executable")
+    printf '%s\n' "$build_info" | grep -Eq 'minos 14\.0$' || fail "$arch の最低対応OS"
+    actual=$(printf '%s\n' "$build_info" | awk '$1 == "sdk" {print $2}')
     [ "$actual" = "$expected_sdk" ] || fail "$arch SDK $actual (expected $expected_sdk)"
   done
 fi
@@ -38,7 +59,7 @@ rules="$resources/WhatGrew_WhatGrew.bundle/Contents/Resources/rules"
 [ -d "$rules" ] || rules="$resources/WhatGrew_WhatGrew.bundle/rules"
 diff -r "$root/Sources/WhatGrew/rules" "$rules" || fail "同梱ルール"
 diff -r "$root/Sources/WhatGrew/sprites" "${rules%/rules}/sprites" || fail "同梱スプライト"
-if [ "${2:-}" = --universal ]; then
+if [ "$universal" = true ]; then
   for arch in arm64 x86_64; do
     lipo -verify_arch "$arch" "$executable" || fail "Universal 2 ($arch)"
     xcrun vtool -arch "$arch" -show-build "$executable" | grep -Eq 'minos 14\.0$' || fail "$arch の最低対応OS"

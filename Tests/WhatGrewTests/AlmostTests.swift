@@ -82,15 +82,18 @@ extension AlmostTests {
         XCTAssertEqual(FeedbackSettings.labels(for: .japanese).sound, "効果音")
         XCTAssertEqual(FeedbackSettings.labels(for: .english).haptics, "Haptic feedback")
         XCTAssertEqual(FeedbackSettings.labels(for: .english).sound, "Sound effects")
+        XCTAssertEqual(FeedbackSettings.labels(for: .system, preferred: ["ja-JP"]).haptics, "触覚フィードバック")
+        XCTAssertEqual(FeedbackSettings.labels(for: .system, preferred: ["en-US"]).sound, "Sound effects")
         _ = NSApplication.shared
         let suite = UUID().uuidString
         let prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { prefs.removePersistentDomain(forName: suite) }
-        let lang = ProcessInfo.processInfo.environment["WHATGREW_TEST_LANG"] ?? "en"
-        prefs.set(lang, forKey: "appLanguage")
+        let languages = ProcessInfo.processInfo.environment["WHATGREW_TEST_LANG"].map { [$0] } ?? ["en", "ja"]
         let art = DockArtwork(sprite: try XCTUnwrap(Sprites.box.first))
         let model = Model()
-        for theme in ["day", "night"] {
+        for lang in languages {
+            prefs.set(lang, forKey: "appLanguage")
+            for theme in ["day", "night"] {
             prefs.set(theme, forKey: "daylightTheme")
             let settings = AlmostSettings(artwork: art, close: {}) {
                 FeedbackSettings(model: model)
@@ -131,7 +134,8 @@ extension AlmostTests {
                 XCTAssertGreaterThan(abs(contrast), 0.025)
                 guard abs(contrast) > 0.025 else { continue }
                 let pixels = try (start..<end).filter { (try red($0) - base) / contrast > 0.5 }
-                XCTAssertEqual(CGFloat(pixels.count) / scale, 24, accuracy: 1, "\(theme) picker at \(center)")
+                XCTAssertEqual(CGFloat(pixels.count) / scale, 24, accuracy: 1, "\(lang) \(theme) picker at \(center)")
+            }
             }
         }
     }
