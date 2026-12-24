@@ -258,15 +258,22 @@ extension WhatGrewApp {
   }
 }
 
-private struct FeedbackSettings: View {
+struct FeedbackSettings: View {
   @ObservedObject var model: Model
   @AppStorage(AppLanguage.key) var language = AppLanguage.system
 
+  static func labels(for language: AppLanguage, preferred: [String] = Locale.preferredLanguages) -> (haptics: String, sound: String) {
+    language.isJapanese(preferred)
+      ? ("触覚フィードバック", "効果音")
+      : ("Haptic feedback", "Sound effects")
+  }
+
   var body: some View {
+    let text = Self.labels(for: language)
     Divider()
     VStack(alignment: .leading, spacing: 10) {
-      Toggle(tr("触覚フィードバック", "Haptic feedback"), isOn: $model.haptics)
-      Toggle(tr("効果音", "Sound effects"), isOn: $model.sound)
+      Toggle(text.haptics, isOn: $model.haptics)
+      Toggle(text.sound, isOn: $model.sound)
     }.frame(maxWidth: .infinity, alignment: .leading).id(language)
   }
 }

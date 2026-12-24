@@ -94,3 +94,5 @@ import SwiftUI
 起動時に透過背景の正方形の絵を渡し、アプリが終了するまでこのインスタンスを保持します。歯車とアプリメニューの「設定…」を同じパネルに接続します。既存の言語設定が `auto` の場合は `AlmostSettings` に `systemValue: "auto"` を渡します。画面の色には `Daylight.resolve(_:hour:)` が返すテーマの `colors` と `scheme` を使います。
 
 アプリ側で通常の Dock 表示（`.regular`）を有効にし、メニューバーの項目は残します。設定変更とスリープ復帰時、通常は30秒ごとに再判定し、絵が変わるときだけ更新します。Dock の固定は利用者が選びます。終了後の固定アイコンと Finder の絵は同梱の ICNS です。
+
+SwiftPM で `swift build` して配布する場合、リンカに `-Xlinker -platform_version -Xlinker macos -Xlinker 14.0 -Xlinker "$(xcrun --sdk macosx --show-sdk-version)"` を渡すと、最低対応 OS を macOS 14 に保ちつつ最新の macOS 標準コントロール（選択欄など）で描画されます。

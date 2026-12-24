@@ -1,3 +1,4 @@
+import SwiftUI
 import AppKit
 import XCTest
 import AlmostDesign
@@ -71,5 +72,67 @@ extension AlmostTests {
         XCTAssertTrue(LaunchPolicy.showWindow(login: false, guided: true))
         XCTAssertFalse(LaunchPolicy.showWindow(login: true, guided: true))
         XCTAssertTrue(LaunchPolicy.showWindow(login: true, guided: false))
+    }
+}
+
+extension AlmostTests {
+    // xctest のレイアウト検査。配布アプリの SDK 記録は Packaging/verify.sh --built-with が検査する。
+    @MainActor func testSettingsPickerBackgrounds() throws {
+        XCTAssertEqual(FeedbackSettings.labels(for: .japanese).haptics, "触覚フィードバック")
+        XCTAssertEqual(FeedbackSettings.labels(for: .japanese).sound, "効果音")
+        XCTAssertEqual(FeedbackSettings.labels(for: .english).haptics, "Haptic feedback")
+        XCTAssertEqual(FeedbackSettings.labels(for: .english).sound, "Sound effects")
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let lang = ProcessInfo.processInfo.environment["WHATGREW_TEST_LANG"] ?? "en"
+        prefs.set(lang, forKey: "appLanguage")
+        let art = DockArtwork(sprite: try XCTUnwrap(Sprites.box.first))
+        let model = Model()
+        for theme in ["day", "night"] {
+            prefs.set(theme, forKey: "daylightTheme")
+            let settings = AlmostSettings(artwork: art, close: {}) {
+                FeedbackSettings(model: model)
+            }.defaultAppStorage(prefs)
+            let view = NSHostingView(rootView: settings)
+            view.safeAreaRegions = []
+            let panel = NSPanel(contentRect: NSRect(origin: .zero, size: view.fittingSize),
+                                styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
+            panel.isOpaque = false
+            panel.backgroundColor = .clear
+            panel.contentView = view
+            view.layoutSubtreeIfNeeded()
+            XCTAssertFalse(panel.isVisible)
+            XCTAssertEqual(view.bounds.width, 304, accuracy: 1)
+            let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            if let output = ProcessInfo.processInfo.environment["WHATGREW_TEST_OUTPUT"] {
+                let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+                try png.write(to: URL(fileURLWithPath: output).appendingPathComponent("settings-\(theme).png"))
+            }
+            // 背景の高さは原図と同じ macOS 27 の標準コントロールで比較する。
+            let major = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
+            guard major == 27 else {
+                print("Skipping picker height check on macOS \(major)")
+                continue
+            }
+            // ラベルと矢印の間で背景だけを測る。
+            let scale = CGFloat(bitmap.pixelsWide) / view.bounds.width
+            func red(_ y: Int) throws -> CGFloat {
+                let color = bitmap.colorAt(x: Int(244 * scale), y: y)
+                return try XCTUnwrap(color?.usingColorSpace(.sRGB)).redComponent
+            }
+            for center in [115, 153] {
+                let start = Int(CGFloat(center - 15) * scale)
+                let end = Int(CGFloat(center + 15) * scale)
+                let base = try red(start)
+                let contrast = try red((start + end) / 2) - base
+                XCTAssertGreaterThan(abs(contrast), 0.025)
+                guard abs(contrast) > 0.025 else { continue }
+                let pixels = try (start..<end).filter { (try red($0) - base) / contrast > 0.5 }
+                XCTAssertEqual(CGFloat(pixels.count) / scale, 24, accuracy: 1, "\(theme) picker at \(center)")
+            }
+        }
     }
 }

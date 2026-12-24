@@ -15,6 +15,14 @@ value() { plutil -extract "$1" raw -o - "$plist"; }
 [ "$(value CFBundleExecutable)" = WhatGrew ] && [ -x "$executable" ] || fail "実行ファイル"
 [ "$(value LSUIElement)" = false ] || fail "Dock 表示"
 codesign --verify --strict --verbose "$app"
+# 別のMacで配布物を検証する場合は、検証側のSDKとの一致を求めない。
+if [ "${2:-}" = --built-with ]; then
+  expected_sdk=${3:?SDK バージョンを指定してください}
+  for arch in $(lipo -archs "$executable"); do
+    actual=$(xcrun vtool -arch "$arch" -show-build "$executable" | awk '$1 == "sdk" {print $2}')
+    [ "$actual" = "$expected_sdk" ] || fail "$arch SDK $actual (expected $expected_sdk)"
+  done
+fi
 
 swift - "$resources/AppIcon.icns" <<'SWIFT'
 import AppKit
